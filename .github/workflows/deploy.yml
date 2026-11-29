@@ -228,6 +228,44 @@ jobs:
         run: |
           bash scripts/ci/ci_rugby_season.sh "$SEASON"
 
+      # Per-map share images for the live season only: every season would add
+      # about 1 GB to the site. Older seasons keep the site-wide default images.
+      - name: Is this the current season?
+        id: current-season
+        env:
+          SEASON: ${{ matrix.season }}
+        run: |
+          current="$(python -c 'from core.config import CURRENT_SEASON; print(CURRENT_SEASON)')"
+          if [ "$SEASON" = "$current" ]; then
+            echo "is_current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Keyed per run so new captures roll forward; restore-keys picks up the latest.
+      - name: Restore map share image cache
+        if: steps.current-season.outputs.is_current == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: _og_image_cache
+          key: map-og-images-${{ matrix.season }}-${{ github.run_id }}
+          restore-keys: |
+            map-og-images-${{ matrix.season }}-
+
+      # Runs after ci_rugby_season.sh so only one Chromium is up at a time.
+      - name: Rugby — per-map share images
+        if: steps.current-season.outputs.is_current == 'true'
+        env:
+          SEASON: ${{ matrix.season }}
+        run: python -m rugby.og_images --season="$SEASON" --cache-dir _og_image_cache
+
+      - name: Save map share image cache
+        if: steps.current-season.outputs.is_current == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: _og_image_cache
+          key: map-og-images-${{ matrix.season }}-${{ github.run_id }}
+
       - name: Save pyramid raster cache
         if: env.PYRAMID_RASTER_CACHE_RESTORED != '1'
         env:

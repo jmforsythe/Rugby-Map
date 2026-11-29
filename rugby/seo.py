@@ -69,6 +69,11 @@ OG_PORTRAIT_IMAGE_WIDTH = 1200
 OG_PORTRAIT_IMAGE_HEIGHT = 1500
 OG_PORTRAIT_IMAGE = f"{BASE_URL}/{OG_PORTRAIT_IMAGE_FILE}"
 
+# Per-map captures written beside a map's index.html by rugby.og_images, at the
+# same sizes as the defaults above.
+MAP_OG_IMAGE_FILE = "og.jpg"
+MAP_OG_PORTRAIT_FILE = "og-portrait.jpg"
+
 
 def primary_image_json_ld(
     image_url: str = OG_PORTRAIT_IMAGE, *, image_alt: str = OG_DEFAULT_IMAGE_ALT
@@ -287,11 +292,22 @@ def _sitemap_section(site_path: str, latest_season: str, recent_seasons: frozens
     return "recent-seasons" if m.group(1) in recent_seasons else "archive-seasons"
 
 
-def _sitemap_rows(
-    dist_dir: Path, season_dates: dict[str, str] | None
-) -> list[tuple[float, str, str, str]]:
-    """``(priority, loc, lastmod, section)`` for every sitemap URL, highest priority first."""
-    url_parts: list[tuple[float, str, str, str]] = []
+SitemapRow = tuple[float, str, str, str, tuple[str, ...]]
+
+
+def _page_images(dist_dir: Path, html_file: Path, loc: str) -> tuple[str, ...]:
+    """Image-sitemap URLs for a page: site-wide entries plus a map's own portrait."""
+    images = SITEMAP_IMAGES.get(loc, ())
+    portrait = html_file.parent / MAP_OG_PORTRAIT_FILE
+    if html_file.name == "index.html" and portrait.is_file():
+        rel = portrait.relative_to(dist_dir).as_posix()
+        images += (absolute_url(f"/{rel}"),)
+    return images
+
+
+def _sitemap_rows(dist_dir: Path, season_dates: dict[str, str] | None) -> list[SitemapRow]:
+    """``(priority, loc, lastmod, section, images)`` per sitemap URL, highest priority first."""
+    url_parts: list[SitemapRow] = []
     latest_season = _discover_latest_season(dist_dir)
     if season_dates is None:
         season_dates = season_scrape_dates()
@@ -320,7 +336,8 @@ def _sitemap_rows(
         prio = _priority_for_site_path(url_path, latest_season=latest_season)
         lm = season_dates.get(_page_season(site_path, html_file, latest_season), "")
         section = _sitemap_section(site_path, latest_season, recent_seasons)
-        url_parts.append((prio, loc, lm, section))
+        images = _page_images(dist_dir, html_file, loc)
+        url_parts.append((prio, loc, lm, section, images))
 
     url_parts.sort(key=lambda row: (-row[0], row[1]))
     return url_parts
@@ -329,17 +346,18 @@ def _sitemap_rows(
 # Image-sitemap entries by page URL. Map pages draw everything in JavaScript, so
 # Google Images only finds pictures of them listed here. The shared portrait sits
 # on the home page alone: listing one image under every URL just gets deduplicated.
+# Maps with their own captured portrait (rugby.og_images) list that instead.
 SITEMAP_IMAGES: dict[str, tuple[str, ...]] = {f"{BASE_URL}/": (OG_PORTRAIT_IMAGE,)}
 
 
-def _urlset_xml(rows: list[tuple[float, str, str, str]]) -> str:
+def _urlset_xml(rows: list[SitemapRow]) -> str:
     url_lines = []
-    for prio, loc, lm, _section in rows:
+    for prio, loc, lm, _section, images in rows:
         prio_s = f"{prio:.10g}"
         chunk = f"  <url><loc>{loc}</loc><priority>{prio_s}</priority>"
         if lm:
             chunk += f"<lastmod>{lm}</lastmod>"
-        for image_url in SITEMAP_IMAGES.get(loc, ()):
+        for image_url in images:
             chunk += f"<image:image><image:loc>{escape(image_url)}</image:loc></image:image>"
         chunk += "</url>"
         url_lines.append(chunk)

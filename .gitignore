@@ -6,6 +6,8 @@ ignore_folder/
 
 # CI pyramid raster cache (GitHub Actions only)
 _pyramid_raster_cache/
+# Per-map share image cache (rugby.og_images --cache-dir)
+_og_image_cache/
 
 # Build output
 dist/*

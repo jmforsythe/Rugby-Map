@@ -33,7 +33,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import importlib
-import json
 import logging
 import re
 import sys
@@ -46,6 +45,15 @@ from PIL import Image
 
 from core import setup_logging
 from core.config import CURRENT_SEASON, REPO_ROOT
+from rugby.map_capture import (
+    CHROME_CSS,
+    ENGLAND_BOUNDS,
+    INVALIDATE_LEAFLET_JS,
+    LIGHT_THEME_INIT_JS,
+    TILES_READY_JS,
+    clamp_clip_to_viewport,
+    fit_bounds_js,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,87 +82,6 @@ PRESETS = {
 
 DEFAULT_FIT_PADDING = 0.03
 
-# WGS84 bounding box of the RFU's area: mainland England plus the Channel Islands,
-# whose clubs play in the English leagues.
-_ENG_MAINLAND_SOUTH = 49.160  # South coast of Jersey
-_ENG_MAINLAND_NORTH = 55.811  # Scottish border (N mainland)
-_ENG_MAINLAND_WEST = -5.720  # W Cornwall
-_ENG_MAINLAND_EAST = 1.774  # NE coast (e.g. Ness Point area)
-
-_CHROME_CSS = """
-#mapHeader,
-.map-header,
-.rugby-theme-float {
-  display: none !important;
-  visibility: hidden !important;
-}
-.map-legend {
-  display: none !important;
-  visibility: hidden !important;
-}
-.leaflet-control-container,
-.rugby-search-control,
-.rugby-zoom-stepper {
-  display: none !important;
-}
-.leaflet-top.leaflet-left,
-.leaflet-top.leaflet-right {
-  top: 0 !important;
-}
-.leaflet-bottom.leaflet-left,
-.leaflet-bottom.leaflet-right {
-  bottom: 0 !important;
-}
-"""
-
-_INVALIDATE_LEAFLET_JS = """() => {
-  for (const k of Object.keys(window)) {
-    if (!k.startsWith("map_")) {
-      continue;
-    }
-    const v = window[k];
-    if (v && typeof v.invalidateSize === "function" &&
-        typeof v.getCenter === "function") {
-      v.invalidateSize({ animate: false });
-      break;
-    }
-  }
-}"""
-
-_TILES_READY_JS = """() => {
-  const imgs = document.querySelectorAll('.leaflet-tile-pane img.leaflet-tile');
-  if (imgs.length < 6) {
-    return false;
-  }
-  return Array.from(imgs).every(
-    (img) => img.complete && img.naturalWidth > 0
-  );
-}"""
-
-
-def _fit_england_js(padding_frac: float) -> str:
-    """Fit the Leaflet map to mainland England; returns the new zoom (or null)."""
-    bounds = json.dumps(
-        [[_ENG_MAINLAND_SOUTH, _ENG_MAINLAND_WEST], [_ENG_MAINLAND_NORTH, _ENG_MAINLAND_EAST]]
-    )
-    pad = json.dumps(float(padding_frac))
-    return f"""() => {{
-  for (const k of Object.keys(window)) {{
-    if (!k.startsWith("map_")) {{
-      continue;
-    }}
-    const m = window[k];
-    if (m && typeof m.fitBounds === "function" && typeof m.getSize === "function") {{
-      m.options.zoomSnap = 0;
-      const size = m.getSize();
-      const padding = [size.x * {pad}, size.y * {pad}];
-      m.fitBounds({bounds}, {{ padding: padding, animate: false }});
-      return m.getZoom();
-    }}
-  }}
-  return null;
-}}"""
-
 
 def _validate_season(value: str) -> str:
     if not _SEASON_PATTERN.fullmatch(value):
@@ -173,16 +100,6 @@ def _validate_url(value: str) -> str:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise argparse.ArgumentTypeError(f"--url must be an http(s) URL, got {value!r}")
     return value
-
-
-def _clamp_clip_viewport(
-    x: float, y: float, w: float, h: float, vw: int, vh: int
-) -> dict[str, int]:
-    nx = max(0, min(x, vw - 1))
-    ny = max(0, min(y, vh - 1))
-    nw = max(1, min(w, vw - nx))
-    nh = max(1, min(h, vh - ny))
-    return {"x": int(nx), "y": int(ny), "width": int(round(nw)), "height": int(round(nh))}
 
 
 def main() -> int:
@@ -293,11 +210,6 @@ def main() -> int:
     playwright_timeout = _pw_sync.TimeoutError
     sync_playwright = _pw_sync.sync_playwright
 
-    init_js = """\
-try { localStorage.setItem('rugbyMapTheme', 'light'); } catch (e) {}
-document.documentElement.setAttribute('data-rugby-effective', 'light');\
-"""
-
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tmp:
         tmp_path = Path(tmp.name)
 
@@ -306,29 +218,29 @@ document.documentElement.setAttribute('data-rugby-effective', 'light');\
             browser = playwright.chromium.launch(headless=True)
             ctx = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=dpf)
             page = ctx.new_page()
-            page.add_init_script(init_js)
+            page.add_init_script(LIGHT_THEME_INIT_JS)
 
             page.goto(url, wait_until="domcontentloaded", timeout=180_000)
-            page.add_style_tag(content=_CHROME_CSS)
+            page.add_style_tag(content=CHROME_CSS)
 
             try:
-                page.wait_for_function(_TILES_READY_JS, timeout=120_000)
+                page.wait_for_function(TILES_READY_JS, timeout=120_000)
             except playwright_timeout:
                 logger.warning("Tile wait timed out; continuing")
             if opts.settle_ms > 0:
                 page.wait_for_timeout(opts.settle_ms)
 
-            page.evaluate(_INVALIDATE_LEAFLET_JS)
+            page.evaluate(INVALIDATE_LEAFLET_JS)
             page.wait_for_timeout(400)
 
-            zoom = page.evaluate(_fit_england_js(opts.fit_padding))
+            zoom = page.evaluate(fit_bounds_js(ENGLAND_BOUNDS, opts.fit_padding))
             if zoom is None:
                 logger.warning("Could not find the Leaflet map; keeping its default view")
             else:
                 logger.info("Fitted England at zoom %.3f", zoom)
             page.wait_for_timeout(500)
             try:
-                page.wait_for_function(_TILES_READY_JS, timeout=120_000)
+                page.wait_for_function(TILES_READY_JS, timeout=120_000)
             except playwright_timeout:
                 logger.warning("Post-fit tile wait timed out; continuing")
             if opts.fit_settle_ms > 0:
@@ -341,7 +253,7 @@ document.documentElement.setAttribute('data-rugby-effective', 'light');\
                 logger.error(".folium-map bounding box missing")
                 return 3
 
-            clip = _clamp_clip_viewport(box["x"], box["y"], box["width"], box["height"], vw, vh)
+            clip = clamp_clip_to_viewport(box["x"], box["y"], box["width"], box["height"], vw, vh)
             dest.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(tmp_path), clip=clip)
             browser.close()

@@ -15,7 +15,12 @@ on:
         required: false
         type: string
       post_instagram:
-        description: "After deploying, dispatch social-weekly.yml to post the carousel (needs publish_social)"
+        description: "After deploying, dispatch social-weekly.yml to post the carousel (implies publish_social)"
+        required: false
+        type: boolean
+        default: false
+      force_instagram:
+        description: "Post even if under 95% of the week's results are in (with post_instagram)"
         required: false
         type: boolean
         default: false
@@ -377,6 +382,7 @@ jobs:
     env:
       GA_TRACKING_ID: ${{ vars.GA_TRACKING_ID }}
       CARTO_API_KEY: ${{ vars.CARTO_API_KEY }}
+      PUBLISH_SOCIAL: ${{ inputs.publish_social == true || inputs.post_instagram == true }}
     outputs:
       social_week: ${{ steps.social.outputs.week }}
 
@@ -507,7 +513,7 @@ jobs:
 
       # Keyed per run so new crests roll forward; restore-keys picks up the latest.
       - name: Cache fonts and crests for social render
-        if: inputs.publish_social == true
+        if: env.PUBLISH_SOCIAL == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -518,7 +524,7 @@ jobs:
             social-caches-
 
       - name: Install Playwright for weekly Instagram render
-        if: inputs.publish_social == true
+        if: env.PUBLISH_SOCIAL == 'true'
         run: |
           pip install "playwright>=1.40"
           python -m playwright install chromium --with-deps
@@ -527,7 +533,7 @@ jobs:
       # scratch each time and absent from ordinary deploys.
       - name: Publish ephemeral weekly Instagram assets
         id: social
-        if: inputs.publish_social == true
+        if: env.PUBLISH_SOCIAL == 'true'
         # An off-season week has no results; the site must still deploy.
         continue-on-error: true
         env:
@@ -572,7 +578,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [assemble, deploy]
     if: >-
-      inputs.publish_social == true && inputs.post_instagram == true &&
+      inputs.post_instagram == true &&
       needs.assemble.outputs.social_week != ''
     permissions:
       actions: write
@@ -582,4 +588,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           WEEK: ${{ needs.assemble.outputs.social_week }}
-        run: gh workflow run social-weekly.yml --ref main -f week="$WEEK" -f dry_run=false
+          FORCE: ${{ inputs.force_instagram == true }}
+        run: >-
+          gh workflow run social-weekly.yml --ref main
+          -f week="$WEEK" -f dry_run=false -f force="$FORCE"

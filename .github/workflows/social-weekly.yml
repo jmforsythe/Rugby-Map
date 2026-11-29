@@ -30,7 +30,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Separate job so a below-threshold week shows the post job as skipped (plus a
+  # warning annotation) rather than an all-green run that posted nothing.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      week: ${{ steps.check.outputs.week }}
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check results completeness
+        id: check
+        env:
+          WEEK: ${{ inputs.week }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -eo pipefail
+          args=(--check-only)
+          if [ -n "$WEEK" ]; then
+            if ! printf '%s' "$WEEK" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
+              echo "Invalid week: expected YYYY-MM-DD, got '$WEEK'"
+              exit 1
+            fi
+            args+=(--week "$WEEK")
+          fi
+          if [ "$FORCE" = "true" ]; then args+=(--force); fi
+          python -m rugby.social.publish_instagram "${args[@]}"
+
   instagram:
+    needs: check
+    if: needs.check.outputs.ready == 'true'
     runs-on: ubuntu-latest
     environment: social
     timeout-minutes: 20
@@ -48,23 +90,15 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # --force: the check job has already applied (or been told to skip) the threshold.
       - name: Publish carousel
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-          WEEK: ${{ inputs.week }}
+          WEEK: ${{ needs.check.outputs.week }}
           DRY_RUN: ${{ inputs.dry_run }}
-          FORCE: ${{ inputs.force }}
         run: |
           set -eo pipefail
-          args=()
-          if [ -n "$WEEK" ]; then
-            if ! printf '%s' "$WEEK" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
-              echo "Invalid week: expected YYYY-MM-DD, got '$WEEK'"
-              exit 1
-            fi
-            args+=(--week "$WEEK")
-          fi
+          args=(--week "$WEEK" --force)
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
-          if [ "$FORCE" = "true" ]; then args+=(--force); fi
           python -m rugby.social.publish_instagram "${args[@]}"

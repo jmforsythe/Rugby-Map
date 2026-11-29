@@ -3,7 +3,8 @@
 Reads the week's ``post.json`` (caption + JPEG URLs) from the live site, where
 ``deploy.yml`` renders it with ``publish_social=true``, then:
 
-1. checks enough of the week's results are in (rankings settle at ~97-99%);
+1. checks enough of the week's results are in (rankings settle at ~97-99%;
+   ``--check-only`` stops here and sets step outputs for social-weekly.yml);
 2. checks every slide is publicly fetchable (Meta cURLs the URLs itself);
 3. checks the token belongs to ``IG_USER_ID``;
 4. skips if the week is already on the account (its stats link is in a caption);
@@ -236,6 +237,39 @@ class InstagramClient:
         return self._call("GET", media_id, params={"fields": "permalink"}).get("permalink", "")
 
 
+def _output(name: str, value: str) -> None:
+    """Set a GitHub Actions step output (no-op outside Actions)."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"{name}={value}\n")
+
+
+def check_completeness(
+    week: str,
+    *,
+    force: bool = False,
+    min_completeness: float = MIN_COMPLETENESS,
+    fixture_data_dir: Path | None = None,
+) -> bool:
+    """Whether enough of the week's results are in to post (always ``True`` when forced)."""
+    reported, due = week_reported_counts(date.fromisoformat(week), fixture_data_dir)
+    ratio = reported / due if due else 0.0
+    _summary(f"- Results reported for week {week}: {reported}/{due} ({ratio:.1%})")
+    if ratio >= min_completeness or force:
+        return True
+    _summary(
+        f"- **Skipped:** below the {min_completeness:.0%} threshold; rankings may still change"
+    )
+    # Workflow command: a yellow annotation on the run page, since a run can't end yellow.
+    print(
+        f"::warning title=Instagram post skipped::Week {week}: {reported}/{due} results in "
+        f"({ratio:.1%}), below the {min_completeness:.0%} threshold",
+        flush=True,
+    )
+    return False
+
+
 def publish_week(
     week: str,
     client: InstagramClient,
@@ -248,13 +282,9 @@ def publish_week(
     asset_retries: int = ASSET_RETRIES,
 ) -> str | None:
     """Run the checks and (unless ``dry_run``) publish; returns the permalink if posted."""
-    reported, due = week_reported_counts(date.fromisoformat(week), fixture_data_dir)
-    ratio = reported / due if due else 0.0
-    _summary(f"- Results reported for week {week}: {reported}/{due} ({ratio:.1%})")
-    if ratio < min_completeness and not force:
-        _summary(
-            f"- **Skipped:** below the {min_completeness:.0%} threshold; rankings may still change"
-        )
+    if not check_completeness(
+        week, force=force, min_completeness=min_completeness, fixture_data_dir=fixture_data_dir
+    ):
         return None
 
     post = fetch_post(week, session)
@@ -307,12 +337,23 @@ def main() -> None:
     parser.add_argument(
         "--force", action="store_true", help="Publish even if the week's results look incomplete"
     )
+    parser.add_argument(
+        "--check-only",
+        action="store_true",
+        help="Only check results completeness; set the 'week' and 'ready' step outputs",
+    )
     args = parser.parse_args()
 
     setup_logging()
     saturday = saturday_of_week(args.week) if args.week else most_recent_saturday(date.today())
     week = saturday.isoformat()
     _summary(f"### Instagram weekly post: weekend of {week}")
+
+    if args.check_only:
+        ready = check_completeness(week, force=args.force)
+        _output("week", week)
+        _output("ready", "true" if ready else "false")
+        return
 
     site = site_session()
     client = InstagramClient(_require_env("IG_USER_ID"), _require_env("IG_ACCESS_TOKEN"))

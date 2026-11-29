@@ -12,6 +12,16 @@ on:
         required: false
         type: boolean
         default: true
+      post_instagram:
+        description: "Deploy with the weekly Instagram carousel and post it (deploys even if nothing changed)"
+        required: false
+        type: boolean
+        default: false
+      force_instagram:
+        description: "Post even if under 95% of the week's results are in (with post_instagram)"
+        required: false
+        type: boolean
+        default: false
   # Weekly refresh, once the RFU has published weekend results.
   # Cron is UTC, so this is 07:23 BST in summer and 06:23 GMT in winter.
   # Deliberately off the hour: GitHub sheds queued schedule events at peak, and
@@ -149,20 +159,23 @@ jobs:
 
       # Rebuilds match-day maps, team pages and the stats dashboard against the
       # new data. Skipped when nothing changed on manual runs; the Monday schedule
-      # always deploys to host and post the carousel (social-weekly.yml skips if
-      # the week's results are incomplete).
+      # (or a manual post_instagram run) always deploys to host and post the
+      # carousel (social-weekly.yml skips if the week's results are incomplete,
+      # unless force_instagram).
       - name: Trigger Pages deploy
         if: >-
           github.event.schedule == '23 6 * * 1' ||
+          inputs.post_instagram == true ||
           (steps.commit.outputs.changed == 'true' &&
           (github.event_name != 'workflow_dispatch' || inputs.deploy))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SOCIAL: ${{ github.event.schedule == '23 6 * * 1' }}
+          SOCIAL: ${{ github.event.schedule == '23 6 * * 1' || inputs.post_instagram == true }}
+          FORCE: ${{ inputs.force_instagram == true }}
         run: |
           set -eo pipefail
           if [ "$SOCIAL" = "true" ]; then
-            gh workflow run deploy.yml --ref main -f publish_social=true -f post_instagram=true
+            gh workflow run deploy.yml --ref main -f post_instagram=true -f force_instagram="$FORCE"
           else
             gh workflow run deploy.yml --ref main
           fi

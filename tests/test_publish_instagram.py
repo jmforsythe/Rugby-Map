@@ -156,6 +156,26 @@ def test_skips_incomplete_week_unless_forced(monkeypatch):
     assert pi.publish_week(WEEK, _client(graph), site, dry_run=False, force=True)
 
 
+def test_incomplete_week_emits_warning_annotation(monkeypatch, capsys):
+    monkeypatch.setattr(pi, "week_reported_counts", lambda *_a, **_k: (90, 100))
+    assert pi.check_completeness(WEEK) is False
+    assert "::warning title=Instagram post skipped::" in capsys.readouterr().out
+
+    assert pi.check_completeness(WEEK, force=True) is True
+    assert "::warning" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("counts", "ready"), [((90, 100), "false"), ((98, 100), "true")])
+def test_check_only_sets_step_outputs(tmp_path: Path, monkeypatch, counts, ready):
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.delenv("IG_ACCESS_TOKEN", raising=False)
+    monkeypatch.setattr(pi, "week_reported_counts", lambda *_a, **_k: counts)
+    monkeypatch.setattr("sys.argv", ["publish_instagram", "--week", WEEK, "--check-only"])
+    pi.main()
+    assert output.read_text(encoding="utf-8").splitlines() == [f"week={WEEK}", f"ready={ready}"]
+
+
 def test_accepts_app_scoped_id(complete_week):
     graph = FakeGraphSession()
     assert (

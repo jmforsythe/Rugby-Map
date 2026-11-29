@@ -1163,6 +1163,7 @@ def get_team_page_html(
         seasons_by_year[entry["season"]].append(entry)
 
     num_seasons = len({e["season"] for e in league_history})
+    seasons_phrase = f"{num_seasons} season" if num_seasons == 1 else f"{num_seasons} seasons"
     if league_history:
         latest = league_history[0]
         league_nm = latest["league"]
@@ -1171,13 +1172,13 @@ def get_team_page_html(
         tier_scope = "English women's rugby" if tier_raw >= 101 else "English rugby"
         meta_desc = escape(
             f"{team_name}: English rugby union club—{league_nm} (level {n} of "
-            f"{tier_scope}). Ground, league history across {num_seasons} seasons, tier maps, "
+            f"{tier_scope}). Ground, league history across {seasons_phrase}, tier maps, "
             f"and travel stats. {BRAND}."
         )
     else:
         meta_desc = escape(
             f"{team_name}: English rugby union club profile—ground address, league history "
-            f"across {num_seasons} seasons, links to seasonal tier maps, and travel statistics. "
+            f"across {seasons_phrase}, links to seasonal tier maps, and travel statistics. "
             f"{BRAND}."
         )
     page_title = escape(f"{team_name} | League History | {BRAND}")

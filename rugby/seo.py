@@ -7,11 +7,13 @@ import json
 import re
 import shutil
 from datetime import date
+from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
 from core.config import DIST_DIR, REPO_ROOT, set_config
 from core.slugs import FEATURE_FIXTURES, LEGACY_FEATURE_MATCH_DAY
+from rugby import BRAND
 
 BASE_URL = "https://rugbyunionmap.uk"
 
@@ -47,21 +49,68 @@ def absolute_url_for_dist_file(dist_dir: Path, html_file: Path) -> str:
     return absolute_url(site_path)
 
 
-# Share image deployed at site root (copied from repo `example.png` in main()).
-OG_SHARE_IMAGE_FILE = "example.png"
-OG_IMAGE_WIDTH = 709
-OG_IMAGE_HEIGHT = 901
+# Share image deployed at site root (copied from the repo root in main()).
+# Link cards on Facebook, LinkedIn, Slack and X crop to roughly 1.91:1, and
+# Google Discover needs images at least 1200px wide.
+OG_SHARE_IMAGE_FILE = "og-default.png"
+OG_IMAGE_WIDTH = 1200
+OG_IMAGE_HEIGHT = 630
 OG_DEFAULT_IMAGE = f"{BASE_URL}/{OG_SHARE_IMAGE_FILE}"
+OG_DEFAULT_IMAGE_ALT = (
+    "Map of England with rugby union league territories shaded in colour "
+    "and club crests at each ground"
+)
+OG_LOCALE = "en_GB"
+
+# England is taller than it is wide, so Google Images gets a portrait version
+# through structured data and the image sitemap; og:image stays landscape.
+OG_PORTRAIT_IMAGE_FILE = "og-default-portrait.png"
+OG_PORTRAIT_IMAGE_WIDTH = 1200
+OG_PORTRAIT_IMAGE_HEIGHT = 1500
+OG_PORTRAIT_IMAGE = f"{BASE_URL}/{OG_PORTRAIT_IMAGE_FILE}"
 
 
-def og_image_meta_html(escaped_image_url: str, *, indent: str = "") -> str:
-    """Open Graph and Twitter image tags. *escaped_image_url* must be HTML-escaped."""
+def primary_image_json_ld(
+    image_url: str = OG_PORTRAIT_IMAGE, *, image_alt: str = OG_DEFAULT_IMAGE_ALT
+) -> str:
+    """JSON-LD WebPage naming *image_url* (unescaped) as the page's primary image."""
+    data = {
+        "@context": "https://schema.org",
+        "@type": "WebPage",
+        "primaryImageOfPage": {
+            "@type": "ImageObject",
+            "url": image_url,
+            "width": OG_PORTRAIT_IMAGE_WIDTH,
+            "height": OG_PORTRAIT_IMAGE_HEIGHT,
+            "caption": image_alt,
+        },
+    }
+    return json.dumps(data, ensure_ascii=True)
+
+
+def og_image_meta_html(
+    escaped_image_url: str, *, indent: str = "", image_alt: str = OG_DEFAULT_IMAGE_ALT
+) -> str:
+    """Open Graph / Twitter image tags plus the site-wide share tags every page needs.
+
+    *escaped_image_url* must be HTML-escaped; *image_alt* is escaped here. Also
+    emits the portrait primary image as JSON-LD for Google.
+    """
     pad = indent
+    alt = escape(image_alt)
     return (
+        f'{pad}<meta property="og:site_name" content="{escape(BRAND)}" />\n'
+        f'{pad}<meta property="og:locale" content="{OG_LOCALE}" />\n'
         f'{pad}<meta property="og:image" content="{escaped_image_url}" />\n'
+        f'{pad}<meta property="og:image:type" content="image/png" />\n'
         f'{pad}<meta property="og:image:width" content="{OG_IMAGE_WIDTH}" />\n'
         f'{pad}<meta property="og:image:height" content="{OG_IMAGE_HEIGHT}" />\n'
-        f'{pad}<meta name="twitter:image" content="{escaped_image_url}" />'
+        f'{pad}<meta property="og:image:alt" content="{alt}" />\n'
+        f'{pad}<meta name="twitter:image" content="{escaped_image_url}" />\n'
+        f'{pad}<meta name="twitter:image:alt" content="{alt}" />\n'
+        f'{pad}<meta name="robots" content="max-image-preview:large" />\n'
+        f'{pad}<script type="application/ld+json">'
+        f"{primary_image_json_ld(image_alt=image_alt)}</script>"
     )
 
 
@@ -89,12 +138,11 @@ def breadcrumb_ld_script(items: list[tuple[str, str]], *, indent: str = "    ") 
 
 
 def copy_share_image(dist_dir: Path) -> None:
-    """Copy repo example.png to dist so OG URLs stay on-site."""
-    src = REPO_ROOT / OG_SHARE_IMAGE_FILE
-    if not src.is_file():
-        return
-    dest = dist_dir / OG_SHARE_IMAGE_FILE
-    shutil.copy2(src, dest)
+    """Copy the repo share images to dist so OG URLs stay on-site."""
+    for name in (OG_SHARE_IMAGE_FILE, OG_PORTRAIT_IMAGE_FILE):
+        src = REPO_ROOT / name
+        if src.is_file():
+            shutil.copy2(src, dist_dir / name)
 
 
 FIXTURE_DATA_DIR = REPO_ROOT / "data" / "rugby" / "fixture_data"
@@ -278,6 +326,12 @@ def _sitemap_rows(
     return url_parts
 
 
+# Image-sitemap entries by page URL. Map pages draw everything in JavaScript, so
+# Google Images only finds pictures of them listed here. The shared portrait sits
+# on the home page alone: listing one image under every URL just gets deduplicated.
+SITEMAP_IMAGES: dict[str, tuple[str, ...]] = {f"{BASE_URL}/": (OG_PORTRAIT_IMAGE,)}
+
+
 def _urlset_xml(rows: list[tuple[float, str, str, str]]) -> str:
     url_lines = []
     for prio, loc, lm, _section in rows:
@@ -285,13 +339,16 @@ def _urlset_xml(rows: list[tuple[float, str, str, str]]) -> str:
         chunk = f"  <url><loc>{loc}</loc><priority>{prio_s}</priority>"
         if lm:
             chunk += f"<lastmod>{lm}</lastmod>"
+        for image_url in SITEMAP_IMAGES.get(loc, ()):
+            chunk += f"<image:image><image:loc>{escape(image_url)}</image:loc></image:image>"
         chunk += "</url>"
         url_lines.append(chunk)
 
     xml_entries = "\n".join(url_lines)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+        'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n'
         f"{xml_entries}\n"
         "</urlset>\n"
     )

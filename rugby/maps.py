@@ -340,6 +340,19 @@ def _rotated_palette(tier_num: int) -> list[str]:
     return COLOR_PALETTE[n:] + COLOR_PALETTE[:n]
 
 
+def _map_contents_summary(items: list[MarkerItem]) -> str:
+    """``"222 teams in 14 leagues"``, adding ``"across 9 tiers"`` for multi-tier maps."""
+    teams = len(items)
+    leagues = len({it.group for it in items})
+    tiers = len({it.tier_num for it in items})
+    team_word = "team" if teams == 1 else "teams"
+    league_word = "league" if leagues == 1 else "leagues"
+    summary = f"{teams:,} {team_word} in {leagues:,} {league_word}"
+    if tiers > 1:
+        summary += f" across {tiers} tiers"
+    return summary
+
+
 def _build_config(
     title: str,
     season: str,
@@ -352,6 +365,7 @@ def _build_config(
     current_tier: str | None = None,
     output_file: Path | None = None,
     hatched_structures: tuple[str, ...] = (),
+    items: list[MarkerItem] | None = None,
 ) -> MapConfig:
     """Build a MapConfig with rugby-specific settings.
 
@@ -381,10 +395,15 @@ def _build_config(
     *hatched_structures* names the ``MarkerItem.structure`` values to shade as
     striped overlays; pass ``(MERIT_STRUCTURE,)`` on maps that show merit
     ladders alongside the pyramid.
+
+    *items* are the map's markers; when given, the description states how many
+    teams, leagues and tiers the map shows, so the many map pages don't share
+    one near-identical description.
     """
     is_prod = get_config().is_production
 
     favicon_depth = 1 + subdirectory_depth
+    summary = _map_contents_summary(items) if items else ""
     if season is None:
         meta_desc = (
             f"{title}: interactive map of every club—crests at each ground, territory "
@@ -393,10 +412,16 @@ def _build_config(
         html_title = f"{title} | {BRAND}"
     else:
         season_short = short_season(season)
-        meta_desc = (
-            f"{title}, {season_short}: interactive map of every club—crests at each ground, "
-            f"league territory shading, and travel distances. English rugby union from RFU data."
-        )
+        if summary:
+            meta_desc = (
+                f"{title}, {season_short}: {summary} on one interactive map—club crests, "
+                f"league territory shading, and travel distances. English rugby union from RFU data."
+            )
+        else:
+            meta_desc = (
+                f"{title}, {season_short}: interactive map of every club—crests at each ground, "
+                f"league territory shading, and travel distances. English rugby union from RFU data."
+            )
         html_title = f"{title} | {season_short} | {BRAND}"
     header_elements = [
         get_favicon_html(depth=favicon_depth),
@@ -885,6 +910,7 @@ def main() -> None:
                     sibling_tiers=mens_header_tier_links,
                     current_tier=tier_name,
                     output_file=out,
+                    items=tier_items,
                 )
                 generate_single_group_map(tier_items, out, itl_hierarchy, config, territory_cache)
 
@@ -903,6 +929,7 @@ def main() -> None:
                         current_tier=f"{tier_name} + Merit",
                         output_file=out,
                         hatched_structures=(MERIT_STRUCTURE,),
+                        items=combined,
                     )
                     generate_single_group_map(combined, out, itl_hierarchy, config, territory_cache)
 
@@ -930,6 +957,7 @@ def main() -> None:
                     sibling_tiers=mens_header_tier_links,
                     current_tier=f"{tier_name} (Merit)",
                     output_file=out,
+                    items=merit_items,
                 )
                 generate_single_group_map(merit_items, out, itl_hierarchy, config, territory_cache)
 
@@ -948,6 +976,7 @@ def main() -> None:
                 sibling_tiers=womens_header_tier_links,
                 current_tier=tier_name,
                 output_file=out,
+                items=tier_items,
             )
             generate_single_group_map(tier_items, out, itl_hierarchy, config, territory_cache)
 
@@ -962,6 +991,7 @@ def main() -> None:
             season,
             show_debug,
             output_file=out,
+            items=mens_pyramid_r,
         )
         generate_multi_group_map(mens_pyramid_r, out, itl_hierarchy, config, territory_cache)
 
@@ -973,6 +1003,7 @@ def main() -> None:
             season,
             show_debug,
             output_file=out,
+            items=womens_pyramid_r,
         )
         generate_multi_group_map(womens_pyramid_r, out, itl_hierarchy, config, territory_cache)
 
@@ -989,6 +1020,7 @@ def main() -> None:
                 season,
                 show_debug,
                 output_file=out,
+                items=mens_all,
             )
             generate_multi_group_map(mens_all, out, itl_hierarchy, config, territory_cache)
 
@@ -1027,6 +1059,7 @@ def main() -> None:
                 tier_entry_level={},
                 tier_floor_level={},
                 output_file=out,
+                items=comp_items_r,
             )
             generate_multi_group_map(comp_items_r, out, itl_hierarchy, config, territory_cache)
 
@@ -1049,6 +1082,7 @@ def main() -> None:
                     sibling_tiers=comp_siblings,
                     current_tier=tier_name,
                     output_file=out,
+                    items=tier_items,
                 )
                 generate_single_group_map(tier_items, out, itl_hierarchy, config, territory_cache)
 

@@ -254,6 +254,7 @@ def header_bar_html(
     <style>
     .map-header-wrap {{
         position: fixed; top: 0; left: 0; right: 0; z-index: 1000;
+        overflow: visible;
         background: rgba(255,255,255,0.92); backdrop-filter: blur(8px);
         border-bottom: 1px solid #e0e0e0;
     }}
@@ -316,7 +317,7 @@ def header_bar_html(
     }}
     .map-header__split-label:hover {{ background: #f0f4ff; text-decoration: none; }}
     html[data-rugby-effective="dark"] .map-header__split-label:hover {{ background: #2a3a5a; }}
-    .map-header__split-menu {{ position: relative; display: inline-flex; align-items: stretch; }}
+    .map-header__split-menu {{ position: static; display: inline-flex; align-items: stretch; }}
     .map-header__split-trigger {{
         list-style: none; cursor: pointer;
         display: inline-flex; align-items: center; justify-content: center;
@@ -343,8 +344,10 @@ def header_bar_html(
         border-right: 5px solid transparent;
         border-top: 6px solid currentColor;
     }}
+    .map-header__split-season {{ position: relative; }}
     .map-header__split-menu .map-header__menu {{
-        left: auto; right: 0; min-width: 12.5rem;
+        left: 0; right: auto; min-width: 12.5rem;
+        max-width: calc(100vw - 1rem);
     }}
     .map-header__menu {{
         position: absolute; top: calc(100% + 4px); left: 0;
@@ -428,13 +431,38 @@ def header_bar_html(
         if (wrap && window.ResizeObserver) {{
             new ResizeObserver(syncRugbyMapChromeTop).observe(wrap);
         }}
+        function keepSeasonMenuInView(details) {{
+            var menu = details.querySelector(".map-header__menu");
+            if (!menu) return;
+            menu.style.removeProperty("transform");
+            if (!details.open) return;
+            var margin = 8;
+            var rect = menu.getBoundingClientRect();
+            var shift = 0;
+            if (rect.right > window.innerWidth - margin) {{
+                shift = window.innerWidth - margin - rect.right;
+            }}
+            if (rect.left + shift < margin) {{
+                shift += margin - (rect.left + shift);
+            }}
+            if (shift) {{
+                menu.style.transform = "translateX(" + shift + "px)";
+            }}
+        }}
         document.querySelectorAll(".map-header__split-menu").forEach(function (d) {{
             d.addEventListener("toggle", function () {{
-                if (!d.open) return;
+                if (!d.open) {{
+                    keepSeasonMenuInView(d);
+                    return;
+                }}
                 document.querySelectorAll(".map-header__split-menu").forEach(function (other) {{
                     if (other !== d) other.open = false;
                 }});
+                requestAnimationFrame(function () {{ keepSeasonMenuInView(d); }});
             }});
+        }});
+        window.addEventListener("resize", function () {{
+            document.querySelectorAll(".map-header__split-menu[open]").forEach(keepSeasonMenuInView);
         }});
     }})();
     </script>

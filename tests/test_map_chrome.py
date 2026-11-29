@@ -111,3 +111,4 @@ def test_header_renders_split_control_and_disabled_season(dist_tree: Path) -> No
     assert 'href="../2024-2025/Counties_1.html">2024-2025</a>' in html
     assert "map-header__menu-item--disabled" in html
     assert "No Counties 1 map for 2025-2026" in html
+    assert "keepSeasonMenuInView" in html

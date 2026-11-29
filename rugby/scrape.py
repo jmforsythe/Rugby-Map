@@ -623,6 +623,21 @@ def _competition_prefix(parent_url: str) -> str | None:
     return None
 
 
+def _saved_divisions(directory: Path) -> dict[str, Path]:
+    """Map RFU division ID to the league_data file already saved for it in *directory*."""
+    saved: dict[str, Path] = {}
+    for path in sorted(directory.glob("*.json")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                url = json.load(f).get("league_url")
+        except (json.JSONDecodeError, OSError, AttributeError):
+            continue
+        division = rfu_league_url_key(url)[1] if isinstance(url, str) else ""
+        if division:
+            saved.setdefault(division, path)
+    return saved
+
+
 def _scrape_league_list(
     leagues: list[LeagueInfo],
     output_dir: Path,
@@ -643,10 +658,15 @@ def _scrape_league_list(
 
     When use_competition_subdirs is True, files are saved into subdirectories
     named after the competition (e.g. merit/Hampshire/Counties_6_South.json).
+
+    The RFU search sometimes lists one division under two names (e.g. 2026-2027
+    ``Women's NC 1 Midlands (East)`` and ``Women's NC 1 Midlands 1 (East)``); only the
+    first file per division ID in a directory is kept.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     skipped: list[LeagueInfo] = []
     fixture_only: list[LeagueInfo] = []
+    divisions_by_dir: dict[Path, dict[str, Path]] = {}
 
     for league in leagues:
         league_name = league["name"]
@@ -693,6 +713,19 @@ def _scrape_league_list(
                 output_path = output_dir / filename
         else:
             output_path = output_dir / filename
+
+        division = division_ids[0] if division_ids else ""
+        if division:
+            if output_path.parent not in divisions_by_dir:
+                divisions_by_dir[output_path.parent] = _saved_divisions(output_path.parent)
+            dir_divisions = divisions_by_dir[output_path.parent]
+            claimed = dir_divisions.setdefault(division, output_path)
+            if claimed != output_path:
+                print(
+                    f"Skipping {league_name} (division {division} already saved as {claimed.name})"
+                )
+                skipped.append(league)
+                continue
 
         if output_path.exists() and not force:
             existing_url: str | None = None

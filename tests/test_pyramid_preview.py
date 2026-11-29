@@ -112,3 +112,28 @@ def test_preview_html_links_svg_and_swaps_png_on_contextmenu() -> None:
     assert 'data-full-png="pyramid.png"' in html
     assert "oncontextmenu" in html
     assert "dataset.fullPng" in html
+
+
+def test_season_without_womens_leagues_writes_no_pyramid(tmp_path: Path, monkeypatch) -> None:
+    svg = tmp_path / "pyramid-women.svg"
+    png = tmp_path / "pyramid-women.png"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["pyramid_image", "--season", "2008-2009", "--womens", "--output", str(svg), "--png"]
+        + ["--png-output", str(png), "--no-interactive-on-warnings"],
+    )
+    assert pi.main() == 0
+    assert not svg.exists()
+    assert not png.exists()
+
+
+def test_womens_pyramid_title_names_womens(tmp_path: Path, monkeypatch) -> None:
+    svg = tmp_path / "pyramid-women.svg"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["pyramid_image", "--season", "2025-2026", "--womens", "--output", str(svg)]
+        + ["--no-interactive-on-warnings"],
+    )
+    assert pi.main() == 0
+    text = svg.read_text(encoding="utf-8")
+    assert "ENGLISH WOMEN&#x27;S RUGBY PYRAMID" in text or "ENGLISH WOMEN'S RUGBY PYRAMID" in text

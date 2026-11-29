@@ -91,3 +91,42 @@ def test_discover_leagues_prefers_meta_cache_when_division_differs(tmp_path: Pat
     _, league_url, _, used_meta = discovered[0]
     assert used_meta is True
     assert rfu_league_url_key(league_url) == ("104", "79185", "2026-2027")
+
+
+def test_scrape_league_list_keeps_one_file_per_division(tmp_path: Path, monkeypatch) -> None:
+    import rugby.scrape as scrape
+
+    monkeypatch.setattr(
+        scrape,
+        "scrape_teams_from_league",
+        lambda *_a, **_k: [{"name": "Cambridge Women", "url": "", "image_url": ""}],
+    )
+    url = (
+        "https://www.englandrugby.com/fixtures-and-results/search-results"
+        "?competition=1782&season=2026-2027&division=76181"
+    )
+    leagues = [
+        {"name": "Women's NC 1 Midlands (East)", "url": url, "parent_url": url},
+        {"name": "Women's NC 1 Midlands 1 (East)", "url": url, "parent_url": url},
+    ]
+    skipped, _ = scrape._scrape_league_list(leagues, tmp_path, "2026-2027")
+    assert [p.name for p in tmp_path.glob("*.json")] == ["Women_NC_1_Midlands_(East).json"]
+    assert [lg["name"] for lg in skipped] == ["Women's NC 1 Midlands 1 (East)"]
+
+
+def test_committed_league_data_has_one_file_per_division() -> None:
+    root = Path(__file__).resolve().parents[1] / "data" / "rugby" / "league_data"
+    duplicates = []
+    for directory in sorted({p.parent for p in root.rglob("*.json")}):
+        seen: dict[str, str] = {}
+        for path in sorted(directory.glob("*.json")):
+            try:
+                url = json.loads(path.read_text(encoding="utf-8")).get("league_url")
+            except (json.JSONDecodeError, AttributeError):
+                continue
+            division = rfu_league_url_key(url)[1] if isinstance(url, str) else ""
+            if division and division in seen:
+                duplicates.append(f"{directory.relative_to(root)}: {seen[division]} / {path.name}")
+            elif division:
+                seen[division] = path.name
+    assert duplicates == []

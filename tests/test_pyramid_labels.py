@@ -550,11 +550,13 @@ def test_merit_band_margin_label_rejects_lcp_that_is_only_competition_name() -> 
     )
 
 
-def test_pyramid_margin_tier1_championship_before_2009_premiership_pyramid() -> None:
-    """Pre–Championship-tier era: apex margin says Championship (not Premiership)."""
-    assert pyramid_band_tier_label(1, "2000-2001", "mens") == "Championship"
-    assert pyramid_band_tier_label(1, "2008-2009", "mens") == "Championship"
+def test_pyramid_margin_tier1_is_premiership_in_every_era() -> None:
+    """The Premiership was tier 1 before the Championship replaced National League 1 in 2009-10."""
+    assert pyramid_band_tier_label(1, "2000-2001", "mens") == "Premiership"
+    assert pyramid_band_tier_label(1, "2008-2009", "mens") == "Premiership"
+    assert pyramid_band_tier_label(2, "2008-2009", "mens") == "National League 1"
     assert pyramid_band_tier_label(1, "2009-2010", "mens") == "Premiership"
+    assert pyramid_band_tier_label(2, "2009-2010", "mens") == "Championship"
     assert pyramid_band_tier_label(1, "2025-2026", "mens") == "Premiership"
 
 

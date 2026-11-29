@@ -37,6 +37,9 @@ Usage::
     python -m rugby.pyramid_image --womens --season 2026-2027 --png
     python -m rugby.pyramid_image --womens --interactive-stem-orphans  # TTY: bands 2–4 feeders
     python -m rugby.pyramid_image --labels-under-valid-crests --labels-under-layout-height-scale 1.22
+    # 3×3 Instagram profile mosaic (exact 3:4 page), then cut into nine posting-order tiles
+    python -m rugby.pyramid_image --instagram-3x3 --png --png-scale 2 --output ig.svg --png-output ig.png
+    python -m rugby.instagram_grid ig.png --rows 3 --cols 3 --out-dir tiles/ --preview preview.png
 """
 
 from __future__ import annotations
@@ -50,6 +53,7 @@ import functools
 import hashlib
 import html
 import io
+import itertools
 import json
 import logging
 import math
@@ -192,6 +196,25 @@ def _effective_canvas_width_px() -> float:
     return float(IMAGE_WIDTH if w is None else w)
 
 
+_side_reserve_px_cv: contextvars.ContextVar[tuple[float, float]] = contextvars.ContextVar(
+    "_side_reserve_px_cv", default=(0.0, 0.0)
+)
+
+
+def _effective_side_reserve_px() -> tuple[float, float]:
+    """``(left, right)`` canvas width kept outside the triangle chord (tier label gutter)."""
+    return _side_reserve_px_cv.get()
+
+
+@contextlib.contextmanager
+def _side_reserve_scope(left_px: float, right_px: float) -> Iterator[None]:
+    tok = _side_reserve_px_cv.set((max(0.0, float(left_px)), max(0.0, float(right_px))))
+    try:
+        yield
+    finally:
+        _side_reserve_px_cv.reset(tok)
+
+
 def _compute_canvas_width_px(
     canvas_horizontal_weight: float,
     *,
@@ -299,6 +322,159 @@ def _labels_under_caption_cell_adjustments_scope(active: bool) -> Iterator[None]
         _labels_under_caption_cell_adjustments_cv.reset(tok)
 
 
+_pyramid_band_height_override_cv: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "_pyramid_band_height_override_cv", default=None
+)
+
+
+@contextlib.contextmanager
+def _pyramid_band_height_override_scope(band_h: float | None) -> Iterator[None]:
+    """Fix the nominal tier 1–6 band height (Instagram grid seam alignment)."""
+    tok = _pyramid_band_height_override_cv.set(None if band_h is None else float(band_h))
+    try:
+        yield
+    finally:
+        _pyramid_band_height_override_cv.reset(tok)
+
+
+_stem_row_scale_cv: contextvars.ContextVar[float] = contextvars.ContextVar(
+    "_stem_row_scale_cv", default=1.0
+)
+
+
+@contextlib.contextmanager
+def _stem_row_scale_scope(scale: float) -> Iterator[None]:
+    """Stretch Counties stem rows / gaps vertically (Instagram grid fills the lower half)."""
+    tok = _stem_row_scale_cv.set(max(1.0, float(scale)))
+    try:
+        yield
+    finally:
+        _stem_row_scale_cv.reset(tok)
+
+
+_instagram_seam_xs_cv: contextvars.ContextVar[tuple[float, ...]] = contextvars.ContextVar(
+    "_instagram_seam_xs_cv", default=()
+)
+
+
+@contextlib.contextmanager
+def _instagram_seam_xs_scope(seam_xs: Sequence[float]) -> Iterator[None]:
+    """Vertical tile seams that crest rows should keep clear of (Instagram grid only)."""
+    tok = _instagram_seam_xs_cv.set(tuple(float(x) for x in seam_xs))
+    try:
+        yield
+    finally:
+        _instagram_seam_xs_cv.reset(tok)
+
+
+def _seam_clear_column_shifts(
+    tile_lefts: Sequence[float], tile_w: float, min_x: float, max_x: float
+) -> list[float] | None:
+    """Per-tile x shifts moving crest groups apart so no active seam crosses a crest tile.
+
+    Columns split into groups at each seam (by tile centre, or one tile either side); each group
+    moves rigidly by the smallest offset that clears its neighbouring seams by
+    :data:`INSTAGRAM_GRID_SEAM_CREST_MARGIN_PX` while staying within ``[min_x, max_x]``. The split
+    with the least total displacement wins. Returns ``None`` when no split is feasible.
+    """
+    n = len(tile_lefts)
+    seams = sorted(_instagram_seam_xs_cv.get())
+    if not seams or n == 0:
+        return [0.0] * n
+    centre_cuts = [sum(1 for x in tile_lefts if x + tile_w / 2 < s) for s in seams]
+    best: list[float] | None = None
+    best_cost = math.inf
+    for deltas in itertools.product((0, -1, 1), repeat=len(seams)):
+        cuts = [min(n, max(0, c + d)) for c, d in zip(centre_cuts, deltas, strict=True)]
+        if any(b < a for a, b in itertools.pairwise(cuts)):
+            continue
+        shifts = _seam_group_shifts(tile_lefts, tile_w, min_x, max_x, seams, cuts)
+        if shifts is None:
+            continue
+        cost = sum(abs(s) for s in shifts)
+        if cost < best_cost - 1e-9:
+            best, best_cost = shifts, cost
+    return best
+
+
+def _seam_group_shifts(
+    tile_lefts: Sequence[float],
+    tile_w: float,
+    min_x: float,
+    max_x: float,
+    seams: Sequence[float],
+    cuts: Sequence[int],
+) -> list[float] | None:
+    n = len(tile_lefts)
+    shifts = [0.0] * n
+    m = INSTAGRAM_GRID_SEAM_CREST_MARGIN_PX
+    bounds = [0, *cuts, n]
+    for g in range(len(bounds) - 1):
+        a, b = bounds[g], bounds[g + 1]
+        if a >= b:
+            continue
+        lo = min_x - tile_lefts[a]
+        hi = max_x - (tile_lefts[b - 1] + tile_w)
+        if g > 0:
+            lo = max(lo, seams[g - 1] + m - tile_lefts[a])
+        if g < len(seams):
+            hi = min(hi, seams[g] - m - (tile_lefts[b - 1] + tile_w))
+        if lo > hi + 1e-6:
+            return None
+        off = min(max(0.0, lo), hi)
+        for i in range(a, b):
+            shifts[i] = off
+    return shifts
+
+
+def _ig_grid_seam_fit_logo_size(
+    n_slots: int, cols: int, logo_size: float, mid_x: float, min_x: float, max_x: float
+) -> float:
+    """Largest crest pitch (≤ ``logo_size``) whose rows can all be shifted clear of the seams.
+
+    Steps down by :data:`INSTAGRAM_GRID_SEAM_SHRINK_STEP` to :data:`INSTAGRAM_GRID_SEAM_SHRINK_MIN`;
+    keeps ``logo_size`` when no step works (the seam then crosses crests as in the base layout).
+    """
+    if not _instagram_seam_xs_cv.get() or n_slots <= 0 or logo_size <= 0:
+        return logo_size
+    n_steps = int(round((1.0 - INSTAGRAM_GRID_SEAM_SHRINK_MIN) / INSTAGRAM_GRID_SEAM_SHRINK_STEP))
+    for i in range(n_steps + 1):
+        ls = logo_size * (1.0 - i * INSTAGRAM_GRID_SEAM_SHRINK_STEP)
+        pad = _crest_slot_pad_px(ls)
+        grid_w = cols * ls
+        x0 = max(min_x, min(mid_x - grid_w / 2, max_x - grid_w))
+        rows = math.ceil(n_slots / cols)
+        ok = True
+        for r in range(rows):
+            row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, ls)
+            n_row = min(cols, n_slots - r * cols)
+            lefts = [x0 + row_x + k * ls + pad for k in range(n_row)]
+            if _seam_clear_column_shifts(lefts, ls - 2 * pad, min_x, max_x) is None:
+                ok = False
+                break
+        if ok:
+            return ls
+    return logo_size
+
+
+def instagram_grid_canvas_size(natural_width_px: float) -> tuple[int, int]:
+    """``(width, height)`` of the 9:8 Instagram mosaic canvas nearest ``natural_width_px``."""
+    step = INSTAGRAM_GRID_WIDTH_STEP_PX
+    w = max(step, int(round(float(natural_width_px) / step)) * step)
+    return w, w * INSTAGRAM_GRID_H // INSTAGRAM_GRID_W
+
+
+def _clamp_centre_between_seams(
+    preferred_cx: float, half_width: float, left_seam: float, right_seam: float
+) -> float:
+    """Centre ``x`` closest to ``preferred_cx`` keeping ``±half_width`` inside the seam pair."""
+    lo = left_seam + half_width + INSTAGRAM_GRID_SEAM_CLEARANCE_PX
+    hi = right_seam - half_width - INSTAGRAM_GRID_SEAM_CLEARANCE_PX
+    if lo > hi:
+        return (left_seam + right_seam) / 2.0
+    return min(max(preferred_cx, lo), hi)
+
+
 # Merit local tiers > 6 share :func:`_pyramid_height_px`; row height divides by
 # ``max(6, merit_max_tier)`` so the stack stays within the triangle to the tier‑6 baseline.
 _merit_band_row_divisor_cv: contextvars.ContextVar[int | None] = contextvars.ContextVar(
@@ -325,10 +501,50 @@ def _pyramid_band_row_divisor() -> int:
 
 # Outer page margin (transparent gutter around the whole graphic).
 PAGE_MARGIN_X = 60
-PAGE_MARGIN_TOP = 90
-PAGE_MARGIN_BOTTOM = 80
-# Height of the title strip at the top (inside the page margin).
-TITLE_STRIP_HEIGHT = 110
+PAGE_MARGIN_TOP = 70
+PAGE_MARGIN_BOTTOM = 170
+# Height of the hero header (title, season, stats line, region legend) inside the page margin.
+TITLE_STRIP_HEIGHT = 330
+HERO_TITLE_FONT_PX = 96.0
+FOOTER_DOMAIN_FONT_PX = 40.0
+# Horizontal tier captions (number chip + name + stats) sit right-aligned against the left
+# silhouette; this extra canvas width on the left keeps them clear of the widest rows.
+TIER_LABEL_GUTTER_PX = 470.0
+TIER_LABEL_EDGE_GAP_PX = 34.0
+TIER_LABEL_CHIP_PX = 100.0
+
+# Instagram profile-grid mosaic (``--instagram-grid``): ``COLS × ROWS`` posts of 3:4 tiles, so the
+# whole canvas is 9:8 and gets cut at x = W/3, 2W/3 and y = H/2.
+INSTAGRAM_GRID_COLS = 3
+INSTAGRAM_GRID_ROWS = 2
+INSTAGRAM_TILE_W = 1080
+INSTAGRAM_TILE_H = 1440
+INSTAGRAM_GRID_W = INSTAGRAM_GRID_COLS * INSTAGRAM_TILE_W
+INSTAGRAM_GRID_H = INSTAGRAM_GRID_ROWS * INSTAGRAM_TILE_H
+# Canvas width snaps to a multiple of this so ``2 * INSTAGRAM_GRID_W / W`` is a short fraction
+# (4860 px → 4/3 for a 6480 × 5760 raster) and the 9:8 height is an exact integer.
+INSTAGRAM_GRID_WIDTH_STEP_PX = 540
+# The horizontal seam (y = H/2) lands on the boundary below this pyramid band.
+INSTAGRAM_GRID_SEAM_AFTER_TIER = 5
+# Header block keeps this clearance from the top-middle tile's vertical seams.
+INSTAGRAM_GRID_SEAM_CLEARANCE_PX = 100.0
+# Crest tiles keep this clearance from vertical seams when the league cell has slack.
+INSTAGRAM_GRID_SEAM_CREST_MARGIN_PX = 8.0
+# Crest pitch may shrink in these steps (down to this fraction) to create that slack.
+INSTAGRAM_GRID_SEAM_SHRINK_STEP = 0.02
+INSTAGRAM_GRID_SEAM_SHRINK_MIN = 0.60
+# Tiers 1–3 crests may span tiles, so they skip seam crest-shifting.
+INSTAGRAM_GRID_SEAM_FREE_MAX_TIER = 3
+# Clear gap either side of a seam that no Counties stem cell may enter.
+INSTAGRAM_GRID_STEM_SEAM_GAP_PX = 10.0
+INSTAGRAM_GRID_BAND_HEIGHT_RANGE = (300.0, 400.0)
+INSTAGRAM_GRID_STEM_SCALE_MAX = 1.6
+# All Leagues adds many narrow merit columns, which widens the canvas while stem rows keep their
+# national height, so crowded cells pack three tiny crests across. Stretch the stem rows (letting
+# narrow cells switch to two larger crests per row) until height / width reaches this ratio —
+# roughly the national pyramid's proportions.
+ALL_LEAGUES_TARGET_HEIGHT_RATIO = 0.86
+ALL_LEAGUES_STEM_SCALE_MAX = 1.5
 
 # Pyramid (tiers 1–6) geometry.
 PYRAMID_BAND_HEIGHT = 360  # vertical extent of one tier row inside the triangle
@@ -340,7 +556,7 @@ PYRAMID_HEIGHT = PYRAMID_BAND_HEIGHT * PYRAMID_NUM_BANDS
 PYRAMID_COMPRESS_CLEARANCE_PX = 100.0
 
 # Stem (tiers 7–11): same chord width as the tier‑6 base; divider line below Regional 2.
-COUNTIES_ROW_HEIGHT = 220
+COUNTIES_ROW_HEIGHT = 245
 COUNTIES_TIER_GAP = 30  # vertical gap between stem tier sections
 STEM_INNER_MARGIN_H = 7.0  # horizontal inset matching :func:`compute_band_layout`
 STEM_BOTTOM_MARGIN_Y = 20.0
@@ -349,7 +565,7 @@ STEM_BOTTOM_MARGIN_Y = 20.0
 # One gutter thickness ``G`` (``TIER67_SEPARATOR_GAP_PX``) above, below, and inset each side of
 # the bar; bar height is ``G * TIER67_SEPARATOR_BAR_GAP_MULT``.
 TIER67_SEPARATOR_GAP_PX = 10.0
-TIER67_SEPARATOR_BAR_GAP_MULT = 3.0
+TIER67_SEPARATOR_BAR_GAP_MULT = 1.0
 # Midpoint (#a8c8d8 + #d4d4d4) / 2 → hue between Counties and Regional 2 fills.
 TIER67_SEPARATOR_BAR_FILL = "#beced6"
 TIER67_SEPARATOR_BAR_STROKE_TOP = "#8eb4c6"
@@ -361,14 +577,116 @@ COUNTIES_ORPHAN_ROW_HEIGHT = 176  # second league row height when orphans need a
 # offset +180° so labels read flipped along that axis.
 COUNTIES_MARGIN_TIER_LABEL_ROTATE_DEG = 270.0
 
+
+@dataclass(frozen=True)
+class PyramidLayout:
+    """Page proportions for one render; the defaults reproduce the standard landscape diagram.
+
+    ``grid`` (rows, cols) marks an Instagram profile-grid mosaic: the page is exactly
+    ``cols * 3 : rows * 4`` and is later cut into 3:4 tiles (:mod:`rugby.instagram_grid`).
+    :func:`render_pyramid_svg` then solves ``pyramid_band_heights`` / ``counties_row_height``
+    so horizontal tile seams fall between tier bands (:func:`_fit_grid_layout_vertically`).
+    """
+
+    name: str = "default"
+    # Total SVG width including the label gutter; ``None`` sizes from horizontal demand.
+    canvas_width: int | None = None
+    grid: tuple[int, int] | None = None
+    page_margin_x: float = PAGE_MARGIN_X
+    page_margin_top: float = PAGE_MARGIN_TOP
+    page_margin_bottom: float = PAGE_MARGIN_BOTTOM
+    title_strip_height: float = TITLE_STRIP_HEIGHT
+    header_style: Literal["hero", "grid"] = "hero"
+    tier_label_gutter: float = TIER_LABEL_GUTTER_PX
+    tier_label_edge_gap: float = TIER_LABEL_EDGE_GAP_PX
+    tier_label_chip: float = TIER_LABEL_CHIP_PX
+    tier_label_style: Literal["inline", "stacked"] = "inline"
+    # Explicit per-band heights for tiers 1–6 (national / women's only); ``None`` = uniform.
+    pyramid_band_heights: tuple[float, ...] | None = None
+    # Taper slope as the top chord's fraction of the tier-6 base; ``None`` = 2:1 slant.
+    taper_top_width_frac: float | None = None
+    counties_row_height: float = COUNTIES_ROW_HEIGHT
+    counties_orphan_row_height: float = COUNTIES_ORPHAN_ROW_HEIGHT
+    counties_tier_gap: float = COUNTIES_TIER_GAP
+    stem_bottom_margin: float = STEM_BOTTOM_MARGIN_Y
+    footer_domain_font: float = FOOTER_DOMAIN_FONT_PX
+    footer_credit_font: float = 22.0
+    # Grid mode: number of pyramid tiers in the first tile row (seam after this band).
+    grid_first_row_tiers: int = 3
+    # Grid mode: last tier in the second tile row (6 = break between pyramid and stem, 7+ = a
+    # Counties tier); ``None`` picks the stem tier giving the most balanced heights.
+    grid_second_row_last_tier: int | None = None
+    # Grid mode: pin each NL2 league (and its Regional 1/2 descendants) to one tile column
+    # when the tier has exactly ``cols`` leagues (:func:`_nl2_third_spans`).
+    nl2_tile_columns: bool = False
+
+
+DEFAULT_PYRAMID_LAYOUT = PyramidLayout()
+
+# 3 × 3 Instagram profile mosaic (nine 1080×1440 tiles). User units equal Instagram pixels
+# so seams sit at x = 1080 / 2160 and y = 1440 / 2880. Band / row heights are placeholders
+# re-solved per season by :func:`_fit_grid_layout_vertically`.
+INSTAGRAM_3X3_LAYOUT = PyramidLayout(
+    name="instagram-3x3",
+    canvas_width=3240,
+    grid=(3, 3),
+    page_margin_x=22.0,
+    page_margin_top=40.0,
+    page_margin_bottom=172.0,
+    title_strip_height=470.0,
+    header_style="grid",
+    tier_label_gutter=206.0,
+    tier_label_edge_gap=16.0,
+    tier_label_chip=74.0,
+    tier_label_style="stacked",
+    pyramid_band_heights=(310.0, 310.0, 310.0, 360.0, 360.0, 360.0),
+    taper_top_width_frac=0.47,
+    counties_row_height=300.0,
+    counties_orphan_row_height=215.0,
+    counties_tier_gap=26.0,
+    stem_bottom_margin=14.0,
+    footer_domain_font=58.0,
+    footer_credit_font=26.0,
+    nl2_tile_columns=True,
+)
+
+_pyramid_layout_cv: contextvars.ContextVar[PyramidLayout] = contextvars.ContextVar(
+    "_pyramid_layout_cv", default=DEFAULT_PYRAMID_LAYOUT
+)
+
+
+def _layout() -> PyramidLayout:
+    """Active :class:`PyramidLayout` (see :func:`_pyramid_layout_scope`)."""
+    return _pyramid_layout_cv.get()
+
+
+@contextlib.contextmanager
+def _pyramid_layout_scope(layout: PyramidLayout) -> Iterator[None]:
+    tok = _pyramid_layout_cv.set(layout)
+    try:
+        yield
+    finally:
+        _pyramid_layout_cv.reset(tok)
+
+
+def _grid_seams_x() -> list[float]:
+    """Vertical tile seams (canvas x) in grid mode; empty otherwise."""
+    lay = _layout()
+    if lay.grid is None:
+        return []
+    cols = lay.grid[1]
+    w = _effective_canvas_width_px()
+    return [w * c / cols for c in range(1, cols)]
+
+
 # League cell appearance.
 LEAGUE_CELL_PADDING_X = 5
 LEAGUE_CELL_PADDING_Y = 4
 # Thinner gutter under the crest grid when captions sit beneath crests (see :func:`_render_league_cell`).
 LEAGUE_CELL_LOGO_PADDING_BOTTOM_CAPTION_UNDER = 2.0
 LEAGUE_TITLE_HEIGHT = 26  # minimum title band height
-LEAGUE_TITLE_FONT_MAX = 13.0
-LEAGUE_TITLE_FONT_MIN = 9.0
+LEAGUE_TITLE_FONT_MAX = 16.0
+LEAGUE_TITLE_FONT_MIN = 10.0
 LEAGUE_TITLE_LINE_HEIGHT_RATIO = 1.22
 LEAGUE_TITLE_CHAR_WIDTH_EM = 0.52  # Latin sans-ish average em per character (wrapping heuristic)
 # When a pyramid band has only one league we skip drawing its in-cell title (the margin tier
@@ -423,22 +741,139 @@ MERIT_SINGLE_LEAGUE_SAFE_Y_FRAC = 0.78
 MERIT_LEAGUE_SLANT_GAP = 9.0
 LEAGUE_CELL_STROKE_MENS = "#22324b"
 
-# Per-tier styling (background tint, title text colour). Modelled loosely on
-# the FabRugby reference image: top tiers in cool blues/teals, mid tiers in
-# warmer hues, bottom tiers in greys.
+# Per-tier styling (background tint, title text colour): one continuous ramp from a deep navy
+# apex through blues and teal down to sage at the base of the Counties stem.
 TIER_COLORS: dict[int, tuple[str, str]] = {
-    1: ("#1a3d6b", "#ffffff"),
-    2: ("#2356a0", "#ffffff"),
-    3: ("#2e7bb8", "#ffffff"),
-    4: ("#4a9bc4", "#ffffff"),
-    5: ("#7ab5cc", "#1a2a3a"),
-    6: ("#a8c8d8", "#1a2a3a"),
-    7: ("#d4d4d4", "#222222"),
-    8: ("#cccccc", "#222222"),
-    9: ("#c4c4c4", "#222222"),
-    10: ("#bcbcbc", "#222222"),
-    11: ("#b4b4b4", "#222222"),
+    1: ("#1c3772", "#ffffff"),
+    2: ("#1f4a8f", "#ffffff"),
+    3: ("#215ea6", "#ffffff"),
+    4: ("#2472b4", "#ffffff"),
+    5: ("#2886b9", "#ffffff"),
+    6: ("#2b98b5", "#ffffff"),
+    7: ("#33a6a8", "#0f2a2c"),
+    8: ("#47b098", "#0f2a24"),
+    9: ("#64b98b", "#10291c"),
+    10: ("#85c286", "#14291a"),
+    11: ("#a3c98d", "#18291a"),
 }
+
+# RFU area accents (Regional 1 down): the league title band is filled with the area colour and the
+# cell body takes a light tint of it, plus a header legend. National League 2 sits under the
+# national competition (``1605``) so it carries no area. Okabe–Ito derived so the four hues stay
+# separable under common colour-vision deficiencies and against the tier ramp.
+REGION_ACCENT_MIN_TIER = 5
+#: Accent strip height for cells drawn without a league title.
+REGION_ACCENT_STRIP_PX = 6.0
+REGION_ACCENT_COLORS: dict[str, str] = {
+    "North": "#c56ba0",
+    "Midlands": "#e69f00",
+    "South West": "#009e73",
+    "London & SE": "#d55e00",
+}
+#: Share of the area accent blended into each cell body; the saturated pyramid bands go muddy
+#: faster than the pale Counties stem, so they take less.
+REGION_CELL_BODY_TINT_PYRAMID = 0.07
+REGION_CELL_BODY_TINT_STEM = 0.14
+REGION_TITLE_TEXT_DARK = "#14181f"
+REGION_TITLE_TEXT_LIGHT = "#ffffff"
+#: RFU ``competition=`` id on ``league_url`` -> :data:`REGION_ACCENT_COLORS` key. Regional
+#: organising competitions (``rugby.scrape._PYRAMID_COMPETITIONS``) plus the merit competitions
+#: merged into ``pyramid_All_Leagues`` (``rugby.scrape._MERIT_COMPETITIONS``).
+REGION_AREA_BY_COMPETITION: dict[str, str] = {
+    "1699": "South West",
+    "1597": "Midlands",
+    "1623": "North",
+    "261": "London & SE",
+    "183": "North",  # IMPACT Rugby North West
+    "230": "North",  # Lancashire
+    "180": "North",  # Yorkshire
+    "1600": "Midlands",  # Midlands Reserve Team Leagues
+    "252": "Midlands",  # Leicestershire
+    "100": "Midlands",  # East Midlands
+    "1636": "Midlands",  # Nottinghamshire
+    "1770": "South West",  # GRFU District Leagues
+    "77": "South West",  # Devon Merit Tables
+    "49": "South West",  # CANDY League
+    "202": "London & SE",  # Hampshire
+    "2330": "London & SE",  # Hampshire Counties 5/6
+    "1694": "London & SE",  # Essex
+    "1729": "London & SE",  # Surrey
+    "206": "London & SE",  # Sussex
+    "104": "London & SE",  # Eastern Counties
+    "1596": "London & SE",  # Middlesex
+    "1681": "London & SE",  # Kent
+    "209": "London & SE",  # Hertfordshire & Middlesex
+}
+
+# Merged merit cells in region mode keep the RFU area colour on the title band and take their
+# competition's colour as a border. The border sits between the navy page and the green cell body,
+# so colours are bright (to read on navy) with a dark inner keyline (to separate from the body).
+# No greens, nothing close to the competition's own area header, and competitions sharing an area
+# get clearly different hues. Keyed by the merit geocode folder name.
+MERIT_COMPETITION_COLORS: dict[str, str] = {
+    # London & SE
+    "Eastern_Counties": "#e055c8",
+    "Essex": "#22c3e6",
+    "Hampshire": "#9b6bff",
+    "Middlesex": "#ffffff",
+    "Herts_Middlesex": "#c9b6ff",
+    "Rural_Kent": "#ffd23f",
+    "Surrey": "#3d7bff",
+    "Sussex": "#ff9ec7",
+    # Midlands
+    "East_Midlands": "#5aa9ff",
+    "Leicestershire": "#b06bff",
+    "Nottinghamshire": "#7ff0e0",
+    "Midlands_Reserve": "#ff6fa8",
+    # North
+    "NOWIRUL": "#fff06a",
+    "Lancashire": "#4fd1ff",
+    # South West
+    "GRFU_District": "#6b8cff",
+    "CANDY": "#d98cff",
+    "Devon": "#ffc94d",
+}
+#: Legend order for merit competitions (by their RFU area, roughly the stem's left → right).
+_MERIT_LEGEND_AREA_ORDER = ("South West", "Midlands", "North", "London & SE")
+#: Body tint for merit cells; stronger than the area tint so the competition colour carries.
+MERIT_CELL_BODY_TINT_PYRAMID = 0.22
+MERIT_CELL_BODY_TINT_STEM = 0.32
+
+# Merged merit cells in region mode also get a solid inner border in the competition colour
+# plus a pill straddling the bottom edge.
+MERIT_REGION_MARKER_STROKE = "#1b2638"
+MERIT_REGION_MARKER_STROKE_WIDTH = 4.0
+MERIT_REGION_KEYLINE_WIDTH = 1.5
+MERIT_REGION_TAG_TEXT = "MERIT"
+MERIT_REGION_TAG_FONT_PX = 12.0
+MERIT_REGION_TAG_H_PX = 18.0
+MERIT_REGION_TAG_W_PX = 56.0
+MERIT_REGION_TAG_TEXT_FILL = "#ffffff"
+
+
+_region_mode_cv: contextvars.ContextVar[set[tuple[int, str]] | None] = contextvars.ContextVar(
+    "_region_mode_cv", default=None
+)
+
+
+@contextlib.contextmanager
+def _region_mode_scope(active: bool) -> Iterator[None]:
+    """Enable area accents (men's national / All Leagues); holds already-logged misses."""
+    tok = _region_mode_cv.set(set() if active else None)
+    try:
+        yield
+    finally:
+        _region_mode_cv.reset(tok)
+
+
+def _region_mode_active() -> bool:
+    return _region_mode_cv.get() is not None
+
+
+def league_rfu_region(league: LeagueData) -> str | None:
+    """RFU area (key of :data:`REGION_ACCENT_COLORS`) from the league's competition id."""
+    return REGION_AREA_BY_COMPETITION.get(_league_rfu_competition_id(league))
+
 
 # Men's pyramid_All_Leagues.svg: merit rows (merged from geocode merit/) use this fill vs tier blues/greys.
 MERIT_MERGED_LEAGUE_CELL_BG_MENS = "#e8893a"
@@ -551,7 +986,9 @@ TIER_MARGIN_LABEL_TEXT_WOMENS = _mens_hex_to_womens_hsv_shifted(
     TIER_LABEL_TEXT, WOMENS_HSV_HUE_SHIFT
 )
 TRIANGLE_STROKE = "#ffffff"
-TRIANGLE_STROKE_WIDTH = 6.0
+TRIANGLE_STROKE_WIDTH = 2.5
+TRIANGLE_STROKE_OPACITY = 0.55
+TRIANGLE_GLOW_COLOR = "#7fc8ff"
 PYRAMID_INTERIOR_INSET_PX = TRIANGLE_STROKE_WIDTH / 2 + 6.5
 # Tier names sit parallel to the left pyramid boundary on the **exterior** (dark margin),
 # this many px away from that edge along the perpendicular, measured outward from play.
@@ -573,9 +1010,10 @@ LEAGUE_CELL_STROKE_WOMENS = _mens_hex_to_womens_hsv_shifted(
 
 def _tier_band_colors(tier_num: int, gender: Gender) -> tuple[str, str]:
     """League cell ``(background, title text)`` for one pyramid/stem tier."""
-    if gender == "womens":
-        return WOMENS_TIER_COLORS.get(tier_num, ("#cccccc", "#222222"))
-    return TIER_COLORS.get(tier_num, ("#cccccc", "#222222"))
+    table = WOMENS_TIER_COLORS if gender == "womens" else TIER_COLORS
+    if tier_num in table:
+        return table[tier_num]
+    return table[max(table)] if tier_num > max(table) else table[min(table)]
 
 
 def _league_cell_tier_colors(
@@ -585,11 +1023,17 @@ def _league_cell_tier_colors(
     *,
     mens_merge_merit_leagues: bool = False,
 ) -> tuple[str, str]:
-    """Per-cell colours: orange tint for merit rows in the merged men's All Leagues diagram only."""
+    """Per-cell colours: orange tint for merit rows in the merged men's All Leagues diagram only.
+
+    With region accents active the orange would read as an area colour, so merit rows that have an
+    area keep tier colours and are marked by a dashed border + ``MERIT`` pill instead.
+    """
     if (
         mens_merge_merit_leagues
         and gender == "mens"
         and league.merit_geocoded_competition is not None
+        and _merit_competition_accent_fill(league) is None
+        and _league_region_accent_fill(league) is None
     ):
         return MERIT_MERGED_LEAGUE_CELL_BG_MENS, MERIT_MERGED_LEAGUE_CELL_TITLE_MENS
     return _tier_band_colors(tier_num, gender)
@@ -2117,11 +2561,6 @@ def pyramid_band_tier_label(
     Internally both genders use bands 1..N. For women's, the underlying RFU tier numbers
     (101..) are recovered by adding 100 before consulting :func:`womens_current_tier_name`.
 
-    Men's band 1 uses **Championship** on the diagram margin for seasons before 2009–2010 (the
-    :func:`~rugby.tiers.mens_current_tier_name` pre-Championship era). That matches historical
-    pyramid figures where the apex is not labelled Premiership. From 2009–10 onward band 1 is
-    Premiership.
-
     Men's seasons before 2022–2023 use neutral ``Level N`` on the exterior margin from tier 5
     downward (below National League 2), instead of anachronistic Regional / Counties wording.
 
@@ -2134,8 +2573,6 @@ def pyramid_band_tier_label(
         return f"{comp_display} {visible_tier + merit_local_offset}"
     if gender == "womens":
         return womens_current_tier_name(visible_tier + 100)
-    if visible_tier == 1 and season and season < "2009-2010":
-        return "Championship"
     if _season_start_year(season) <= 2021 and visible_tier >= 5:
         return f"Level {visible_tier}"
     return mens_current_tier_name(visible_tier, season)
@@ -2424,6 +2861,7 @@ def load_merit_pyramid_leagues(season: str, competition: str) -> tuple[list[Leag
                 team_count=lg.team_count,
                 merit_geocoded_competition=lg.merit_geocoded_competition,
                 merit_local_tier=lg.merit_local_tier,
+                league_url=lg.league_url,
             )
         )
     return leagues, offset
@@ -2576,6 +3014,7 @@ def load_pyramid_leagues_with_merit(season: str) -> list[LeagueData]:
                     team_count=lg.team_count,
                     merit_geocoded_competition=competition,
                     merit_local_tier=lg.merit_local_tier,
+                    league_url=lg.league_url,
                 )
             )
     logger.info(
@@ -3148,17 +3587,20 @@ def compute_league_slots(
 
 
 def _pyramid_top_y() -> float:
-    return PAGE_MARGIN_TOP + TITLE_STRIP_HEIGHT
+    lay = _layout()
+    return lay.page_margin_top + lay.title_strip_height
 
 
 def _pyramid_center_x() -> float:
     """Horizontal centre of the pyramid trapezoid / triangle."""
-    return _effective_canvas_width_px() / 2
+    left, right = _effective_side_reserve_px()
+    return (_effective_canvas_width_px() + left - right) / 2
 
 
 def _triangle_base_width() -> float:
-    """Chord width at the pyramid base (widest horizontal extent)."""
-    return _effective_canvas_width_px() - 2 * PAGE_MARGIN_X
+    """Chord width at the pyramid base (tier-6 baseline)."""
+    left, right = _effective_side_reserve_px()
+    return _effective_canvas_width_px() - 2 * _layout().page_margin_x - left - right
 
 
 def _pyramid_height_px() -> float:
@@ -3168,14 +3610,45 @@ def _pyramid_height_px() -> float:
     must sit above band 1, so ``height < interior width``. On narrow canvases we compress
     row height; at the default width this matches :data:`PYRAMID_HEIGHT`.
     """
-    w = _triangle_base_width()
-    max_h = max(float(PYRAMID_BAND_HEIGHT) * 2.0, w - PYRAMID_COMPRESS_CLEARANCE_PX)
-    raw_h = float(min(float(PYRAMID_HEIGHT), max_h))
+    band_override = _pyramid_band_height_override_cv.get()
+    if band_override is not None:
+        return band_override * PYRAMID_NUM_BANDS
+    band_heights = _explicit_pyramid_band_heights()
+    if band_heights is not None:
+        raw_h = float(sum(band_heights))
+    else:
+        w = _triangle_base_width()
+        max_h = max(float(PYRAMID_BAND_HEIGHT) * 2.0, w - PYRAMID_COMPRESS_CLEARANCE_PX)
+        raw_h = float(min(float(PYRAMID_HEIGHT), max_h))
     return raw_h * _effective_labels_under_layout_height_scale()
+
+
+def _explicit_pyramid_band_heights() -> tuple[float, ...] | None:
+    """Per-band heights from the active layout (national / women's six-band pyramids only)."""
+    hs = _layout().pyramid_band_heights
+    if (
+        hs is None
+        or len(hs) != PYRAMID_NUM_BANDS
+        or _pyramid_band_row_divisor() != PYRAMID_NUM_BANDS
+    ):
+        return None
+    return hs
 
 
 def _pyramid_band_height_px() -> float:
     return _pyramid_height_px() / float(_pyramid_band_row_divisor())
+
+
+def _pyramid_band_span(tier_num: int) -> tuple[float, float]:
+    """``(band_top, band_bottom)`` of visual band ``tier_num`` (1-based)."""
+    band_heights = _explicit_pyramid_band_heights()
+    if band_heights is not None and 1 <= tier_num <= len(band_heights):
+        s = _effective_labels_under_layout_height_scale()
+        top = _pyramid_top_y() + sum(band_heights[: tier_num - 1]) * s
+        return top, top + band_heights[tier_num - 1] * s
+    bh = _pyramid_band_height_px()
+    top = _pyramid_top_y() + (tier_num - 1) * bh
+    return top, top + bh
 
 
 def _pyramid_band_playable_vertical_trim_px() -> float:
@@ -3198,6 +3671,9 @@ def _pyramid_bottom_y() -> float:
 
 def _triangle_taper_height_px() -> float:
     """Vertical distance from logical apex to tier‑6 baseline (2 down : 1 across half‑width)."""
+    frac = _layout().taper_top_width_frac
+    if frac is not None and 0.0 < frac < 1.0:
+        return _pyramid_height_px() / (1.0 - frac)
     return float(_triangle_base_width())
 
 
@@ -3390,9 +3866,8 @@ def compute_band_layout(
     """
     if n <= 0:
         return None
-    bh = _pyramid_band_height_px()
-    band_top = _pyramid_top_y() + (tier_num - 1) * bh
-    band_bottom = band_top + bh
+    band_top, band_bottom = _pyramid_band_span(tier_num)
+    bh = band_bottom - band_top
     band_center_y = (band_top + band_bottom) / 2
     inset = 7.0
     safe_w_top = _triangle_interior_width_at(band_top)
@@ -3565,6 +4040,15 @@ def _outer_span_for_cell(
     return left, right
 
 
+def _nl2_third_spans(n4: int) -> list[tuple[float, float]] | None:
+    """Canvas x-ranges of the tile columns when the ``n4`` NL2 leagues map 1:1 onto them."""
+    lay = _layout()
+    if not lay.nl2_tile_columns or lay.grid is None or n4 != lay.grid[1]:
+        return None
+    edges = [0.0, *_grid_seams_x(), _effective_canvas_width_px()]
+    return [(edges[i], edges[i + 1]) for i in range(n4)]
+
+
 @dataclass(frozen=True)
 class NestedTier56Layout:
     """Tier 4–6 horizontal geometry: proportional NL2 columns from tier‑6 weights."""
@@ -3679,18 +4163,35 @@ def compute_nested_tier56_layout(
     inner_left_t4 = lay4.row_left_x + gap_t4 / 2
     inner_avail_t4 = lay4.avail_w - gap_t4
 
+    seam_xs = sorted(_instagram_seam_xs_cv.get())
+    thirds = len(seam_xs) == n4 - 1 and all(
+        inner_left_t4 < s < inner_left_t4 + inner_avail_t4 for s in seam_xs
+    )
     tier4_cells_list: list[tuple[float, float]] = []
-    for nl2 in t4_ordered:
+    for i_nl2, nl2 in enumerate(t4_ordered):
         nk = nl2.league_name
         idxs = [i for i, nm in enumerate(tier6_parent_nl2) if nm == nk]
         if not idxs:
             logger.warning("No tier 6 leaves under NL2 %r — using equal-width pyramid.", nk)
             return None
-        lam_a = cumfrac[idxs[0]]
-        lam_b = cumfrac[idxs[-1] + 1]
-        xl = inner_left_t4 + lam_a * inner_avail_t4
-        xr = inner_left_t4 + lam_b * inner_avail_t4
+        if thirds:
+            # Instagram grid: each NL2 owns one column of tiles, bounded by the seams.
+            edges = [inner_left_t4, *seam_xs, inner_left_t4 + inner_avail_t4]
+            xl, xr = edges[i_nl2], edges[i_nl2 + 1]
+        else:
+            lam_a = cumfrac[idxs[0]]
+            lam_b = cumfrac[idxs[-1] + 1]
+            xl = inner_left_t4 + lam_a * inner_avail_t4
+            xr = inner_left_t4 + lam_b * inner_avail_t4
         tier4_cells_list.append((xl, xr - xl))
+
+    thirds = _nl2_third_spans(n4)
+    if thirds is not None:
+        row_l, row_r = inner_left_t4, inner_left_t4 + inner_avail_t4
+        inner_edges = [a for a, _b in thirds[1:]]
+        if all(row_l < e < row_r for e in inner_edges):
+            edges = [row_l, *inner_edges, row_r]
+            tier4_cells_list = [(edges[i], edges[i + 1] - edges[i]) for i in range(n4)]
 
     tier4_cells_list = _apply_interior_column_gaps(tier4_cells_list, gap_t4)
     tier4_rects = {nl2.league_name: tier4_cells_list[i] for i, nl2 in enumerate(t4_ordered)}
@@ -4253,6 +4754,107 @@ def _grid_row_horizontal_offset_px(
     return (cols - n_this_row) * logo_size / 2.0
 
 
+GRID_SEAM_CREST_MARGIN_PX = 5.0
+
+
+def _seam_dodged_slot_xs(
+    slot_xs: list[float], size: float, pad: float, lo: float, hi: float
+) -> list[float]:
+    """Slide crest slots in one grid row so no vertical tile seam cuts a crest.
+
+    For each seam crossing a crest, either the crests up to it shift left or the crests from
+    it onward shift right (smaller move first), staying within ``[lo, hi]``; failing that the
+    whole row shifts. Rows that cannot be cleared keep their original positions.
+    """
+    seams = _grid_seams_x()
+    if not seams or not slot_xs:
+        return slot_xs
+    m = GRID_SEAM_CREST_MARGIN_PX
+
+    def first_hit(xs: list[float], s: float) -> int | None:
+        for i, x in enumerate(xs):
+            if x + pad - m < s < x + size - pad + m:
+                return i
+        return None
+
+    def fits(xs: list[float]) -> bool:
+        return min(xs) + pad >= lo - 0.5 and max(xs) + size - pad <= hi + 0.5
+
+    xs = list(slot_xs)
+    for s in seams:
+        i = first_hit(xs, s)
+        if i is None:
+            continue
+        d_left = xs[i] + size - pad + m - s
+        d_right = s - (xs[i] + pad - m)
+        options = [
+            [x - d_left if j <= i else x for j, x in enumerate(xs)],
+            [x + d_right if j >= i else x for j, x in enumerate(xs)],
+            [x - d_left for x in xs],
+            [x + d_right for x in xs],
+        ]
+        moves = [d_left, d_right, d_left, d_right]
+        order = sorted(range(len(options)), key=lambda k: (moves[k], k))
+        for k in order:
+            cand = options[k]
+            if fits(cand) and all(first_hit(cand, s2) is None for s2 in seams if s2 <= s):
+                xs = cand
+                break
+    if any(first_hit(xs, s) is not None for s in seams):
+        return slot_xs
+    return xs
+
+
+GRID_SEAM_MAX_CREST_SHRINK = 0.4
+# Tiers 1..N may span tile seams (big crests read fine across a seam); no dodge or shrink.
+GRID_SEAM_FREE_MAX_TIER = 3
+GRID_SEAM_CREST_SHRINK_STEP = 0.25 / 12
+
+
+def _crest_slot_pad_px(logo_size: float) -> float:
+    return min(max(float(LEAGUE_LOGO_PADDING), logo_size * 0.06), logo_size * 0.12)
+
+
+def _seam_fit_logo_size(
+    logo_size: float,
+    cols: int,
+    rows: int,
+    n_slots: int,
+    content_mid_x: float,
+    area_x: float,
+    area_w: float,
+) -> float:
+    """Largest crest size (≤ ``logo_size``, ≥ ``1 - GRID_SEAM_MAX_CREST_SHRINK`` of it) whose rows
+    can all be slid clear of the vertical tile seams by :func:`_seam_dodged_slot_xs`."""
+    if not _grid_seams_x():
+        return logo_size
+    area_r = area_x + area_w
+    steps = int(GRID_SEAM_MAX_CREST_SHRINK / GRID_SEAM_CREST_SHRINK_STEP + 1e-9)
+    for k in range(steps + 1):
+        size = logo_size * (1.0 - GRID_SEAM_CREST_SHRINK_STEP * k)
+        grid_w = cols * size
+        x0 = max(area_x, min(content_mid_x - grid_w / 2, area_r - grid_w))
+        pad = _crest_slot_pad_px(size)
+        ok = True
+        for r in range(rows):
+            n_row = max(0, min(cols, n_slots - r * cols))
+            if n_row == 0:
+                continue
+            row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, size)
+            xs = [x0 + row_x + c * size for c in range(n_row)]
+            dodged = _seam_dodged_slot_xs(xs, size, pad, area_x, area_r)
+            if any(
+                x + pad - GRID_SEAM_CREST_MARGIN_PX < s < x + size - pad + GRID_SEAM_CREST_MARGIN_PX
+                for x in dodged
+                for s in _grid_seams_x()
+            ):
+                ok = False
+                break
+        if ok:
+            return size
+    return logo_size
+
+
 def _womens_league_logo_cap_px(cell_h: float, visible_tier: int) -> float:
     """Upper bound on crest tile edge for women's pyramid league cells."""
     abs_cap = _LEAGUE_LOGO_WOMENS_ABS_BY_BAND_MAX_TIER[-1][1]
@@ -4279,7 +4881,7 @@ def _page_watermark_x(export_w: float, *, merit_crop_tx: float = 0.0) -> float:
     Midway between the right page margin and the top chord's right corner of the pyramid
     trapezoid (``merit_crop_tx`` maps canvas x into the cropped SVG viewBox).
     """
-    margin = float(PAGE_MARGIN_X)
+    margin = float(_layout().page_margin_x)
     corner_x = export_w - margin
     pyramid_top_right_x = _triangle_right_x(_pyramid_top_y()) + merit_crop_tx
     return (corner_x + pyramid_top_right_x) / 2.0
@@ -4301,6 +4903,611 @@ def _page_watermark_svg(
             anchor="middle",
         ),
     ]
+
+
+HERO_SEASON_ACCENT = "#5fd0e0"
+FOOTER_DOMAIN_FILL = "#e4ecf7"
+FOOTER_CREDIT_FILL = "#8193ae"
+
+
+def _page_background_svg(width: float, height: float, page_bg: str) -> str:
+    """Flat page colour plus a soft radial lift behind the upper pyramid."""
+    lift = _mix_hex_colors(page_bg, "#3a6ea8", 0.22)
+    return (
+        '<defs><radialGradient id="pyrPageGlow" cx="0.5" cy="0.28" r="0.75">'
+        f'<stop offset="0" stop-color="{lift}"/>'
+        f'<stop offset="1" stop-color="{page_bg}"/>'
+        "</radialGradient></defs>"
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="{page_bg}"/>'
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="url(#pyrPageGlow)"/>'
+    )
+
+
+def _svg_spaced_text(
+    text: str,
+    x: float,
+    y: float,
+    *,
+    fill: str,
+    size: float,
+    weight: str,
+    family: str,
+    spacing: float,
+    anchor: str = "middle",
+) -> str:
+    return (
+        f'<text x="{x:.2f}" y="{y:.2f}" font-family="{family}" font-size="{size:.2f}" '
+        f'font-weight="{weight}" fill="{fill}" text-anchor="{anchor}" '
+        f'letter-spacing="{spacing:.2f}" dominant-baseline="middle">{xml_escape(text)}</text>'
+    )
+
+
+_HERO_LEGEND_CAPTION = "RFU AREAS (REGIONAL 1+)"
+_HERO_LEGEND_ITEM_GAP = 44.0
+_HERO_LEGEND_SWATCH_W = 40.0
+_HERO_LEGEND_FONT_PX = 28.0
+_HERO_LEGEND_MERIT_LABEL = "Merit league"
+_HERO_LEGEND_MERIT_SWATCH_W = 52.0
+_HERO_MERIT_LEGEND_CAPTION = "MERIT COMPETITIONS"
+#: Second legend row below the RFU areas; the title strip grows by this much when it is shown.
+HERO_MERIT_LEGEND_ROW_PX = 58.0
+
+
+def _hero_legend_item_widths(*, show_merit_legend: bool) -> list[float]:
+    font = _HERO_LEGEND_FONT_PX
+    widths = [len(_HERO_LEGEND_CAPTION) * font * 0.5]
+    widths += [
+        _HERO_LEGEND_SWATCH_W + 12.0 + len(name) * font * 0.5 for name in REGION_ACCENT_COLORS
+    ]
+    if show_merit_legend:
+        widths.append(
+            _HERO_LEGEND_MERIT_SWATCH_W + 12.0 + len(_HERO_LEGEND_MERIT_LABEL) * font * 0.5
+        )
+    return widths
+
+
+def _hero_merit_legend_item_widths(competitions: Sequence[str]) -> list[float]:
+    font = _HERO_LEGEND_FONT_PX
+    widths = [len(_HERO_MERIT_LEGEND_CAPTION) * font * 0.5]
+    widths += [
+        _HERO_LEGEND_MERIT_SWATCH_W + 12.0 + len(merit_competition_display_name(c)) * font * 0.5
+        for c in competitions
+    ]
+    return widths
+
+
+def _hero_merit_legend_svg(cx: float, legend_y: float, competitions: Sequence[str]) -> list[str]:
+    """One row of dashed competition swatches (matching the merit cells) centred on ``cx``."""
+    font = _HERO_LEGEND_FONT_PX
+    gap = _HERO_LEGEND_ITEM_GAP
+    sw_w, sw_h = _HERO_LEGEND_MERIT_SWATCH_W, 24.0
+    widths = _hero_merit_legend_item_widths(competitions)
+    x = cx - (sum(widths) + gap * (len(widths) - 1)) / 2.0
+    out = [
+        _svg_spaced_text(
+            _HERO_MERIT_LEGEND_CAPTION,
+            x,
+            legend_y,
+            fill=FOOTER_CREDIT_FILL,
+            size=font * 0.86,
+            weight="600",
+            family=FONT_HEADING,
+            spacing=2.0,
+            anchor="start",
+        )
+    ]
+    x += widths[0] + gap
+    for comp, w_item in zip(competitions, widths[1:], strict=True):
+        sy = legend_y - sw_h / 2
+        out.append(_svg_rect(x, sy, sw_w, sw_h, fill=MERIT_COMPETITION_COLORS[comp], rx=4.0))
+        out.append(
+            _svg_text(
+                merit_competition_display_name(comp),
+                x + sw_w + 12.0,
+                legend_y,
+                fill="#dbe4f0",
+                size=font,
+                weight="500",
+                anchor="start",
+            )
+        )
+        x += w_item + gap
+    return out
+
+
+def _hero_header_half_width(
+    *,
+    main_title: str,
+    info_line: str,
+    show_region_legend: bool,
+    show_merit_legend: bool,
+) -> float:
+    """Estimated half extent of :func:`_hero_header_svg` about its centre ``x``."""
+    title_w = len(main_title) * (HERO_TITLE_FONT_PX * 0.52 + 4.0)
+    info_w = len(info_line) * 30.0 * 0.5
+    legend_w = 0.0
+    if show_region_legend:
+        widths = _hero_legend_item_widths(show_merit_legend=show_merit_legend)
+        legend_w = sum(widths) + _HERO_LEGEND_ITEM_GAP * (len(widths) - 1)
+    return max(title_w, info_w, legend_w) / 2.0
+
+
+def _hero_header_svg(
+    cx: float,
+    *,
+    main_title: str,
+    subtitle_text: str,
+    stats_text: str,
+    season_label: str,
+    subtitle_fill: str,
+    merit_highlight: bool = False,
+    show_region_legend: bool = True,
+    show_merit_legend: bool = False,
+    merit_competitions: Sequence[str] = (),
+) -> list[str]:
+    """Season pill, large Oswald title, subtitle + stats line and the RFU area legend.
+
+    With ``merit_competitions`` the generic merit swatch is replaced by a second row listing each
+    competition's colour (the caller grows ``title_strip_height`` by
+    :data:`HERO_MERIT_LEGEND_ROW_PX`).
+    """
+    if _layout().header_style == "grid":
+        return _grid_header_svg(
+            cx,
+            main_title=main_title,
+            subtitle_text=subtitle_text,
+            stats_text=stats_text,
+            season_label=season_label,
+            subtitle_fill=subtitle_fill,
+            show_region_legend=show_region_legend,
+            show_merit_legend=show_merit_legend,
+        )
+    top = float(PAGE_MARGIN_TOP)
+    out: list[str] = []
+    pill_text = f"{season_label} SEASON"
+    pill_w = len(pill_text) * 21.0 + 70.0
+    pill_h = 56.0
+    pill_y = top + 30.0
+    out.append(
+        f'<rect x="{cx - pill_w / 2:.2f}" y="{pill_y - pill_h / 2:.2f}" width="{pill_w:.2f}" '
+        f'height="{pill_h:.2f}" rx="{pill_h / 2:.2f}" fill="{HERO_SEASON_ACCENT}" '
+        f'fill-opacity="0.12" stroke="{HERO_SEASON_ACCENT}" stroke-width="2"/>'
+    )
+    out.append(
+        _svg_spaced_text(
+            pill_text,
+            cx,
+            pill_y + 1.0,
+            fill=HERO_SEASON_ACCENT,
+            size=30.0,
+            weight="600",
+            family=FONT_HEADING,
+            spacing=6.0,
+        )
+    )
+    out.append(
+        _svg_spaced_text(
+            main_title,
+            cx,
+            top + 128.0,
+            fill=TITLE_TEXT,
+            size=HERO_TITLE_FONT_PX,
+            weight="700",
+            family=FONT_HEADING,
+            spacing=4.0,
+        )
+    )
+    sep = "  ·  "
+    line_y = top + 208.0
+    if merit_highlight:
+        out.append(
+            _svg_text_tspans(
+                cx,
+                line_y,
+                (
+                    ("Men's pyramid + ", subtitle_fill),
+                    (
+                        "merit leagues",
+                        TITLE_TEXT if show_region_legend else MERIT_MERGED_LEAGUE_CELL_BG_MENS,
+                    ),
+                    (f"{sep}{stats_text}", subtitle_fill),
+                ),
+                size=30.0,
+                weight="500",
+                anchor="middle",
+            )
+        )
+    else:
+        out.append(
+            _svg_text(
+                f"{subtitle_text}{sep}{stats_text}",
+                cx,
+                line_y,
+                fill=subtitle_fill,
+                size=30.0,
+                weight="500",
+                anchor="middle",
+            )
+        )
+    if show_region_legend:
+        legend_y = top + 268.0
+        if merit_competitions:
+            show_merit_legend = False
+            out.extend(
+                _hero_merit_legend_svg(cx, legend_y + HERO_MERIT_LEGEND_ROW_PX, merit_competitions)
+            )
+        caption = _HERO_LEGEND_CAPTION
+        item_gap = _HERO_LEGEND_ITEM_GAP
+        sw_w, sw_h = _HERO_LEGEND_SWATCH_W, 12.0
+        font = _HERO_LEGEND_FONT_PX
+        widths = _hero_legend_item_widths(show_merit_legend=show_merit_legend)
+        merit_label = _HERO_LEGEND_MERIT_LABEL
+        merit_sw_w, merit_sw_h = _HERO_LEGEND_MERIT_SWATCH_W, 24.0
+        total = sum(widths) + item_gap * (len(widths) - 1)
+        x = cx - total / 2.0
+        out.append(
+            _svg_spaced_text(
+                caption,
+                x,
+                legend_y,
+                fill=FOOTER_CREDIT_FILL,
+                size=font * 0.86,
+                weight="600",
+                family=FONT_HEADING,
+                spacing=2.0,
+                anchor="start",
+            )
+        )
+        x += widths[0] + item_gap
+        for (name, color), w_item in zip(
+            REGION_ACCENT_COLORS.items(), widths[1 : 1 + len(REGION_ACCENT_COLORS)], strict=True
+        ):
+            out.append(_svg_rect(x, legend_y - sw_h / 2, sw_w, sw_h, fill=color, rx=sw_h / 2))
+            out.append(
+                _svg_text(
+                    name,
+                    x + sw_w + 12.0,
+                    legend_y,
+                    fill="#dbe4f0",
+                    size=font,
+                    weight="500",
+                    anchor="start",
+                )
+            )
+            x += w_item + item_gap
+        if show_merit_legend:
+            sy = legend_y - merit_sw_h / 2
+            out.append(_svg_rect(x, sy, merit_sw_w, merit_sw_h, fill=TIER_COLORS[9][0], rx=4.0))
+            out.append(_merit_region_outline_svg(x, sy, merit_sw_w, merit_sw_h))
+            out.append(
+                _svg_text(
+                    merit_label,
+                    x + merit_sw_w + 12.0,
+                    legend_y,
+                    fill="#dbe4f0",
+                    size=font,
+                    weight="500",
+                    anchor="start",
+                )
+            )
+    return out
+
+
+def _grid_middle_tile_span() -> tuple[float, float]:
+    """Canvas x-range of the centre tile column in grid mode (whole page otherwise)."""
+    w = _effective_canvas_width_px()
+    lay = _layout()
+    if lay.grid is None:
+        return 0.0, w
+    cols = lay.grid[1]
+    c = cols // 2
+    return w * c / cols, w * (c + 1) / cols
+
+
+def _grid_centre_x(preferred_cx: float, half_width: float, pad: float) -> float:
+    """``preferred_cx`` clamped so ``±half_width`` (+ ``pad``) stays inside the middle tile."""
+    x0, x1 = _grid_middle_tile_span()
+    lo, hi = x0 + pad + half_width, x1 - pad - half_width
+    if lo > hi:
+        return (x0 + x1) / 2.0
+    return min(max(preferred_cx, lo), hi)
+
+
+GRID_TITLE_FONT_PX = 134.0
+GRID_TITLE_LINE_HEIGHT = 1.0
+GRID_PILL_FONT_PX = 36.0
+GRID_STATS_FONT_PX = 33.0
+GRID_LEGEND_FONT_PX = 38.0
+
+
+def _grid_header_svg(
+    cx: float,
+    *,
+    main_title: str,
+    subtitle_text: str,
+    stats_text: str,
+    season_label: str,
+    subtitle_fill: str,
+    show_region_legend: bool,
+    show_merit_legend: bool,
+) -> list[str]:
+    """Header for Instagram mosaics: pill, two-line title and stats inside the top-middle tile;
+    the RFU area legend stacks as a card in the top-right tile (above the pyramid's right flank).
+    """
+    lay = _layout()
+    top = float(lay.page_margin_top)
+    out: list[str] = []
+    title_lines = _split_label_two_lines(main_title, 14)
+    tile_x0, tile_x1 = _grid_middle_tile_span()
+    title_pad = 56.0
+    title_spacing = 3.0
+    longest = max(len(s) for s in title_lines)
+    # Oswald 700 caps average ~0.56 em; shrink until the longest line clears the tile seams.
+    title_f = min(
+        GRID_TITLE_FONT_PX,
+        (tile_x1 - tile_x0 - 2 * title_pad - longest * title_spacing) / (longest * 0.56),
+    )
+    title_half = longest * (title_f * 0.56 + title_spacing) / 2.0
+    stat_items = _grid_stat_items(stats_text) if lay.grid is not None else None
+    stats_line = subtitle_text if stat_items else f"{subtitle_text}  ·  {stats_text}"
+    stats_half = len(stats_line) * GRID_STATS_FONT_PX * 0.26
+    cx = _grid_centre_x(cx, max(title_half, stats_half), title_pad)
+
+    pill_text = f"{season_label} SEASON"
+    pill_f = GRID_PILL_FONT_PX
+    pill_w = len(pill_text) * pill_f * 0.7 + 84.0
+    pill_h = pill_f * 1.9
+    pill_y = top + pill_h / 2.0
+    out.append(
+        f'<rect x="{cx - pill_w / 2:.2f}" y="{pill_y - pill_h / 2:.2f}" width="{pill_w:.2f}" '
+        f'height="{pill_h:.2f}" rx="{pill_h / 2:.2f}" fill="{HERO_SEASON_ACCENT}" '
+        f'fill-opacity="0.12" stroke="{HERO_SEASON_ACCENT}" stroke-width="2.5"/>'
+    )
+    out.append(
+        _svg_spaced_text(
+            pill_text,
+            cx,
+            pill_y + 1.0,
+            fill=HERO_SEASON_ACCENT,
+            size=pill_f,
+            weight="600",
+            family=FONT_HEADING,
+            spacing=pill_f * 0.2,
+        )
+    )
+    y = pill_y + pill_h / 2.0 + 26.0 + title_f * 0.5
+    for line in title_lines:
+        out.append(
+            _svg_spaced_text(
+                line,
+                cx,
+                y,
+                fill=TITLE_TEXT,
+                size=title_f,
+                weight="700",
+                family=FONT_HEADING,
+                spacing=title_spacing,
+            )
+        )
+        y += title_f * GRID_TITLE_LINE_HEIGHT
+    y += GRID_STATS_FONT_PX * 0.5 - title_f * 0.5 + 34.0
+    out.append(
+        _svg_text(
+            stats_line,
+            cx,
+            y,
+            fill=subtitle_fill,
+            size=GRID_STATS_FONT_PX,
+            weight="500",
+            anchor="middle",
+        )
+    )
+
+    if show_region_legend and lay.grid is not None:
+        out.extend(_grid_region_legend_svg(show_merit_legend=show_merit_legend))
+    if stat_items:
+        out.extend(_grid_stats_card_svg(stat_items))
+    return out
+
+
+def _grid_stat_items(stats_text: str) -> list[tuple[str, str]] | None:
+    """``"11 tiers  ·  118 leagues"`` → ``[("11", "TIERS"), ("118", "LEAGUES")]`` (else ``None``)."""
+    items: list[tuple[str, str]] = []
+    for bit in stats_text.split("·"):
+        num, _, word = bit.strip().partition(" ")
+        if not num or not word or not num.replace(",", "").isdigit():
+            return None
+        items.append((num, word.upper()))
+    return items or None
+
+
+def _grid_card_svg(x: float, y: float, w: float, h: float) -> str:
+    return (
+        f'<rect x="{x:.2f}" y="{y:.2f}" width="{w:.2f}" height="{h:.2f}" '
+        f'rx="22" fill="#ffffff" fill-opacity="0.045" stroke="#ffffff" stroke-opacity="0.14" '
+        f'stroke-width="2"/>'
+    )
+
+
+def _grid_header_card_y(card_h: float) -> float:
+    """Vertically centre a header card between the top margin and the pyramid top."""
+    lay = _layout()
+    avail_top = lay.page_margin_top
+    avail_bot = _pyramid_top_y() - 24.0
+    return avail_top + max(0.0, (avail_bot - avail_top - card_h) / 2.0)
+
+
+def _grid_stats_card_svg(items: list[tuple[str, str]]) -> list[str]:
+    """ "In numbers" card (big figure + caption per row) centred in the top-left tile."""
+    lay = _layout()
+    assert lay.grid is not None
+    w = _effective_canvas_width_px()
+    tile_w = w / lay.grid[1]
+    num_f = GRID_LEGEND_FONT_PX * 1.75
+    cap_f = GRID_LEGEND_FONT_PX * 0.8
+    row_h = num_f * 1.12
+    pad = 34.0
+    num_w = max(len(n) for n, _ in items) * num_f * 0.42
+    cap_w = max(len(c) for _, c in items) * cap_f * 0.62
+    card_w = num_w + 22.0 + cap_w + 2 * pad
+    card_h = row_h * len(items) + pad * 1.4
+    card_x = max(lay.page_margin_x, (tile_w - card_w) / 2.0)
+    card_y = _grid_header_card_y(card_h)
+    out = [_grid_card_svg(card_x, card_y, card_w, card_h)]
+    num_right = card_x + pad + num_w
+    y = card_y + pad * 0.7 + row_h / 2.0
+    for num, cap in items:
+        out.append(
+            _svg_spaced_text(
+                num,
+                num_right,
+                y,
+                fill=HERO_SEASON_ACCENT,
+                size=num_f,
+                weight="700",
+                family=FONT_HEADING,
+                spacing=1.0,
+                anchor="end",
+            )
+        )
+        out.append(
+            _svg_spaced_text(
+                cap,
+                num_right + 22.0,
+                y + num_f * 0.04,
+                fill="#dbe4f0",
+                size=cap_f,
+                weight="600",
+                family=FONT_HEADING,
+                spacing=3.0,
+                anchor="start",
+            )
+        )
+        y += row_h
+    return out
+
+
+def _grid_region_legend_svg(*, show_merit_legend: bool) -> list[str]:
+    """Stacked RFU area legend card centred in the top-right tile, above the pyramid top."""
+    lay = _layout()
+    assert lay.grid is not None
+    w = _effective_canvas_width_px()
+    cols = lay.grid[1]
+    tile_x0 = w * (cols - 1) / cols
+    font = GRID_LEGEND_FONT_PX
+    row_h = font * 1.55
+    sw_w, sw_h = font * 1.25, font * 0.36
+    caption = "RFU AREAS"
+    sub_caption = "Regional 1 and below"
+    items: list[tuple[str, str | None]] = list(REGION_ACCENT_COLORS.items())
+    if show_merit_legend:
+        items.append(("Merit league", None))
+    text_w = max(len(n) for n, _ in items) * font * 0.5
+    block_w = max(sw_w + 18.0 + text_w, len(sub_caption) * font * 0.78 * 0.5)
+    pad = 34.0
+    card_w = block_w + 2 * pad
+    card_h = font * 1.1 + font * 0.95 + 20.0 + row_h * len(items) + pad * 1.4
+    right_x = w - lay.page_margin_x
+    card_x = min(tile_x0 + (w - tile_x0 - card_w) / 2.0, right_x - card_w)
+    card_y = _grid_header_card_y(card_h)
+    out: list[str] = [_grid_card_svg(card_x, card_y, card_w, card_h)]
+    x = card_x + pad
+    y = card_y + pad * 0.7 + font * 0.55
+    out.append(
+        _svg_spaced_text(
+            caption,
+            x,
+            y,
+            fill=TITLE_TEXT,
+            size=font * 1.0,
+            weight="600",
+            family=FONT_HEADING,
+            spacing=4.0,
+            anchor="start",
+        )
+    )
+    y += font * 0.95
+    out.append(
+        _svg_text(
+            sub_caption,
+            x,
+            y,
+            fill=FOOTER_CREDIT_FILL,
+            size=font * 0.78,
+            weight="500",
+            anchor="start",
+        )
+    )
+    y += 20.0 + row_h * 0.5 + font * 0.2
+    for name, color in items:
+        if color is None:
+            mh = sw_h * 2.0
+            out.append(_svg_rect(x, y - mh / 2, sw_w, mh, fill=TIER_COLORS[9][0], rx=4.0))
+            out.append(_merit_region_outline_svg(x, y - mh / 2, sw_w, mh))
+        else:
+            out.append(_svg_rect(x, y - sw_h / 2, sw_w, sw_h, fill=color, rx=sw_h / 2))
+        out.append(
+            _svg_text(
+                name,
+                x + sw_w + 18.0,
+                y,
+                fill="#dbe4f0",
+                size=font,
+                weight="500",
+                anchor="start",
+            )
+        )
+        y += row_h
+    return out
+
+
+def _page_footer_svg(cx: float, image_height: float, page_bg: str) -> str:
+    """Readable domain + credits centred in the bottom page margin."""
+    lay = _layout()
+    domain_font, credit_font = lay.footer_domain_font, lay.footer_credit_font
+    k = domain_font / FOOTER_DOMAIN_FONT_PX
+    if lay.grid is not None:
+        # Compact stack measured up from the page bottom so it always fits the bottom margin.
+        y_credit = image_height - 22.0 - credit_font
+        y_domain = y_credit - credit_font * 0.9 - domain_font * 0.75
+        y_rule = y_domain - domain_font * 0.95
+    else:
+        y_rule = image_height - lay.page_margin_bottom + 40.0 * k
+        y_domain = y_rule + 50.0 * k
+        y_credit = y_domain + 44.0 * k
+    rule_half = 260.0 * k
+    rule_col = _mix_hex_colors(page_bg, "#ffffff", 0.18)
+    # Grid pages sit the footer straight under the stem outline; a rule there reads as clutter.
+    rule = (
+        ""
+        if lay.grid is not None
+        else f'<line x1="{cx - rule_half:.2f}" y1="{y_rule:.2f}" x2="{cx + rule_half:.2f}" '
+        f'y2="{y_rule:.2f}" stroke="{rule_col}" stroke-width="2" stroke-linecap="round"/>'
+    )
+    return "\n".join(
+        [
+            rule,
+            _svg_spaced_text(
+                WATERMARK_DOMAIN.upper(),
+                cx,
+                y_domain,
+                fill=FOOTER_DOMAIN_FILL,
+                size=domain_font,
+                weight="600",
+                family=FONT_HEADING,
+                spacing=5.0 * k,
+            ),
+            _svg_text(
+                "Interactive league maps for every tier  ·  Data: England Rugby (RFU)",
+                cx,
+                y_credit,
+                fill=FOOTER_CREDIT_FILL,
+                size=credit_font,
+                weight="500",
+                anchor="middle",
+            ),
+        ]
+    )
 
 
 def _font_import_style_svg() -> str:
@@ -4542,12 +5749,12 @@ def _svg_crest_foreign_object_slot(
 
     img_shell = "this.closest('[data-crest-slot]')"
     img_onerror_plain = (
-        "onerror=\"this.style.display='none';var bx="
+        "onerror=\"this.style.display='none';this.parentNode.style.display='none';var bx="
         f"{img_shell};if(!bx)return;var fb=bx.querySelector('[data-crest-img-fallback]');"
         "if(fb)fb.style.display='flex';\""
     )
     img_onerror_hide_caption = (
-        "onerror=\"this.style.display='none';var bx="
+        "onerror=\"this.style.display='none';this.parentNode.style.display='none';var bx="
         f"{img_shell};if(!bx)return;var fb=bx.querySelector('[data-crest-img-fallback]');"
         "if(fb)fb.style.display='flex';var pr=bx.closest('[data-pyramid-slot-root]');"
         "if(!pr)return;var cn=pr.querySelector('[data-slot-caption-under]');"
@@ -4560,6 +5767,7 @@ def _svg_crest_foreign_object_slot(
         "if(fb){fb.style.display='none';}\""
     )
 
+    tile_radius = crest_img_px * CREST_TILE_RADIUS_FRAC
     crest_fb_overlay = (
         '<div data-crest-img-fallback="1" '
         'style="display:none;box-sizing:border-box;position:absolute;left:0;top:0;'
@@ -4574,6 +5782,8 @@ def _svg_crest_foreign_object_slot(
     crest_img_clip = (
         f'<div style="position:absolute;left:0;top:0;box-sizing:border-box;z-index:2;'
         f"isolation:isolate;width:{crest_img_px:.2f}px;height:{crest_img_px:.2f}px;"
+        f"padding:{crest_img_px * CREST_TILE_INNER_PAD_FRAC:.2f}px;background:#ffffff;"
+        f"border-radius:{tile_radius:.2f}px;box-shadow:{CREST_TILE_SHADOW_CSS};"
         'overflow:hidden;display:flex;align-items:center;justify-content:center">'
         '<img referrerpolicy="no-referrer" '
         f"{img_onload_suppress_fallback} "
@@ -4850,6 +6060,133 @@ def _svg_polygon_points_attr(points: list[tuple[float, float]]) -> str:
     return " ".join(f"{x:.2f},{y:.2f}" for x, y in points)
 
 
+CELL_SHEEN_GRADIENT_ID = "pyrCellSheen"
+OUTLINE_GLOW_FILTER_ID = "pyrOutlineGlow"
+CREST_TILE_RADIUS_FRAC = 0.16
+CREST_TILE_INNER_PAD_FRAC = 0.08
+CREST_TILE_SHADOW_CSS = "0 1px 2px rgba(4,12,28,0.35),0 3px 8px rgba(4,12,28,0.22)"
+
+
+def _pyramid_svg_defs() -> str:
+    """Shared gradients / filters referenced by league cells, crest tiles, and the outline."""
+    return (
+        "<defs>"
+        f'<linearGradient id="{CELL_SHEEN_GRADIENT_ID}" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="#ffffff" stop-opacity="0.16"/>'
+        '<stop offset="0.42" stop-color="#ffffff" stop-opacity="0"/>'
+        '<stop offset="1" stop-color="#000814" stop-opacity="0.18"/>'
+        "</linearGradient>"
+        f'<filter id="{OUTLINE_GLOW_FILTER_ID}" x="-5%" y="-5%" width="110%" height="110%">'
+        '<feGaussianBlur in="SourceGraphic" stdDeviation="7" result="blur"/>'
+        '<feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>'
+        "</filter>"
+        "</defs>"
+    )
+
+
+def _league_region_accent_fill(league: LeagueData, *, skip: bool = False) -> str | None:
+    if skip or league.tier_num < REGION_ACCENT_MIN_TIER:
+        return None
+    logged = _region_mode_cv.get()
+    if logged is None or getattr(league, "merit_chain_placeholder", False):
+        return None
+    region = league_rfu_region(league)
+    if region is None:
+        key = (league.tier_num, league.league_name)
+        if key in logged:
+            return None
+        logged.add(key)
+        logger.info(
+            "Region colour-coding: no area for tier %d %r (competition %r)",
+            league.tier_num,
+            league.league_name,
+            _league_rfu_competition_id(league),
+        )
+        return None
+    return REGION_ACCENT_COLORS[region]
+
+
+def _merit_competition_accent_fill(league: LeagueData, *, skip: bool = False) -> str | None:
+    """Competition colour for a merged merit cell in region mode (``None`` for national leagues)."""
+    comp = league.merit_geocoded_competition
+    if skip or comp is None or _region_mode_cv.get() is None:
+        return None
+    if getattr(league, "merit_chain_placeholder", False):
+        return None
+    color = MERIT_COMPETITION_COLORS.get(comp)
+    if color is None:
+        logger.warning("Merit competition %r has no colour in MERIT_COMPETITION_COLORS", comp)
+    return color
+
+
+def merit_competition_display_name(competition: str) -> str:
+    return competition.replace("_", " ")
+
+
+def _region_title_text_fill(accent: str) -> str:
+    """Higher-contrast of dark/white text on ``accent`` (WCAG contrast ratio)."""
+    lum = _hex_relative_luminance(accent)
+    on_dark = (lum + 0.05) / (_hex_relative_luminance(REGION_TITLE_TEXT_DARK) + 0.05)
+    on_light = 1.05 / (lum + 0.05)
+    return REGION_TITLE_TEXT_DARK if on_dark >= on_light else REGION_TITLE_TEXT_LIGHT
+
+
+def _merit_region_outline_svg(
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    *,
+    colour: str = MERIT_REGION_MARKER_STROKE,
+    trapezoid_points: Sequence[tuple[float, float]] | None = None,
+) -> str:
+    """Solid border marking a merged merit cell (inset so it stays inside the cell / clip).
+
+    Rectangular cells also get a dark keyline just inside the border.
+    """
+    stroke = f'fill="none" stroke="{colour}" stroke-width="{MERIT_REGION_MARKER_STROKE_WIDTH:.2f}"'
+    if trapezoid_points is not None:
+        return f'<polygon points="{_svg_polygon_points_attr(list(trapezoid_points))}" {stroke}/>'
+
+    def inset_rect(inset: float, attrs: str) -> str:
+        return (
+            f'<rect x="{x + inset:.2f}" y="{y + inset:.2f}" width="{max(0.0, w - 2 * inset):.2f}" '
+            f'height="{max(0.0, h - 2 * inset):.2f}" {attrs}/>'
+        )
+
+    keyline = f'fill="none" stroke="{PAGE_BG}" stroke-width="{MERIT_REGION_KEYLINE_WIDTH:.2f}"'
+    return inset_rect(MERIT_REGION_MARKER_STROKE_WIDTH / 2.0, stroke) + inset_rect(
+        MERIT_REGION_MARKER_STROKE_WIDTH + MERIT_REGION_KEYLINE_WIDTH / 2.0, keyline
+    )
+
+
+def _merit_region_tag_svg(x: float, w: float, bottom_y: float) -> str:
+    """Small ``MERIT`` pill centred on a cell's bottom edge."""
+    tag_w = min(MERIT_REGION_TAG_W_PX, max(0.0, w - 8.0))
+    if tag_w <= 0:
+        return ""
+    cx = x + w / 2.0
+    pill = _svg_rect(
+        cx - tag_w / 2.0,
+        bottom_y - MERIT_REGION_TAG_H_PX / 2.0,
+        tag_w,
+        MERIT_REGION_TAG_H_PX,
+        fill=MERIT_REGION_MARKER_STROKE,
+        rx=MERIT_REGION_TAG_H_PX / 2.0,
+    )
+    label = _svg_spaced_text(
+        MERIT_REGION_TAG_TEXT,
+        cx,
+        bottom_y + 0.5,
+        fill=MERIT_REGION_TAG_TEXT_FILL,
+        size=MERIT_REGION_TAG_FONT_PX,
+        weight="700",
+        family=FONT_HEADING,
+        spacing=1.2,
+    )
+    return f'<g data-merit-tag="1">{pill}{label}</g>'
+
+
 def _render_league_cell(
     league: LeagueData,
     x: float,
@@ -4897,6 +6234,22 @@ def _render_league_cell(
         # so the pyramid interior reads as empty space, as before synthetic leagues existed.
         return ""
 
+    bg_y, bg_h = y, h
+    skip_accent = strip_merit_tier_display_prefix or getattr(league, "merit_column_spacer", False)
+    merit_fill = _merit_competition_accent_fill(league, skip=skip_accent)
+    area_fill = _league_region_accent_fill(league, skip=skip_accent)
+    accent_fill = area_fill or merit_fill
+    league_title_fill = title_color
+    accent_title_band = False
+    if accent_fill is not None:
+        stem = league.tier_num >= 7
+        if area_fill is None:
+            body_tint = MERIT_CELL_BODY_TINT_STEM if stem else MERIT_CELL_BODY_TINT_PYRAMID
+        else:
+            body_tint = REGION_CELL_BODY_TINT_STEM if stem else REGION_CELL_BODY_TINT_PYRAMID
+        bg = _mix_hex_colors(bg, accent_fill, body_tint)
+        league_title_fill = _region_title_text_fill(accent_fill)
+
     team_rows = list(league.teams)
     extra_vs_count = max(0, league.team_count - len(team_rows))
     place_extra_badge = extra_vs_count > 0
@@ -4909,8 +6262,13 @@ def _render_league_cell(
         else float(LEAGUE_CELL_PADDING_Y)
     )
 
-    cell_pad_l = x + LEAGUE_CELL_PADDING_X
-    cell_pad_r = x + w - LEAGUE_CELL_PADDING_X
+    merit_frame = (
+        MERIT_REGION_MARKER_STROKE_WIDTH + MERIT_REGION_KEYLINE_WIDTH
+        if accent_fill is not None and league.merit_geocoded_competition is not None
+        else 0.0
+    )
+    cell_pad_l = x + LEAGUE_CELL_PADDING_X + merit_frame
+    cell_pad_r = x + w - LEAGUE_CELL_PADDING_X - merit_frame
 
     grid_left = cell_pad_l
     grid_right = cell_pad_r
@@ -4958,15 +6316,28 @@ def _render_league_cell(
         title_area_h = max(title_area_h, min(line_h + 4.0, float(LEAGUE_TITLE_HEIGHT)))
 
         cx = content_mid_x
-        cy_mid = y + title_area_h / 2
+        cy_mid = y + merit_frame + title_area_h / 2
         y_line0 = cy_mid - (len(lines) - 1) * line_h / 2
+        if accent_fill is not None:
+            if trapezoid_points is not None:
+                band_x0 = min(px for px, _py in trapezoid_points)
+                band_x1 = max(px for px, _py in trapezoid_points)
+            else:
+                band_x0 = x - max(0.0, bg_bleed_l)
+                band_x1 = x + w + max(0.0, bg_bleed_r)
+            title_parts.append(
+                _svg_rect(
+                    band_x0, y, band_x1 - band_x0, merit_frame + title_area_h, fill=accent_fill
+                )
+            )
+            accent_title_band = True
         for i, line in enumerate(lines):
             title_parts.append(
                 _svg_text(
                     line,
                     cx,
                     y_line0 + i * line_h,
-                    fill=title_color,
+                    fill=league_title_fill,
                     size=font_sz,
                     weight="600",
                     anchor="middle",
@@ -4974,8 +6345,8 @@ def _render_league_cell(
                 )
             )
 
-        logo_area_y = y + title_area_h
-        logo_area_h = max(0.0, h - title_area_h - logo_strip_bottom_pad)
+        logo_area_y = y + merit_frame + title_area_h
+        logo_area_h = max(0.0, h - title_area_h - logo_strip_bottom_pad - 2 * merit_frame)
     else:
         if gender == "mens":
             logo_area_y = y + LEAGUE_CELL_PADDING_Y
@@ -5001,16 +6372,26 @@ def _render_league_cell(
         logo_cap = _womens_league_logo_cap_px(h, league.tier_num)
         if logo_size > logo_cap > 0:
             logo_size = logo_cap
+    seam_dodge = league.tier_num > GRID_SEAM_FREE_MAX_TIER
     if logo_size > 0 and n_slots > 0:
+        logo_area_inner_r = logo_area_x + logo_area_w
+        if seam_dodge:
+            logo_size = _seam_fit_logo_size(
+                logo_size, cols, rows, n_slots, content_mid_x, logo_area_x, logo_area_w
+            )
+        seam_fit = league.tier_num > INSTAGRAM_GRID_SEAM_FREE_MAX_TIER
+        if seam_fit:
+            logo_size = _ig_grid_seam_fit_logo_size(
+                n_slots, cols, logo_size, content_mid_x, logo_area_x, logo_area_inner_r
+            )
         grid_w = cols * logo_size
         grid_h = rows * logo_size
         ideal_x0 = content_mid_x - grid_w / 2
-        logo_area_inner_r = logo_area_x + logo_area_w
         grid_x0 = max(logo_area_x, min(ideal_x0, logo_area_inner_r - grid_w))
         v_anchor_h = float(logo_area_h) if labels_under_valid_crests else float(layout_logo_h)
         grid_y0 = logo_area_y + max(0.0, (v_anchor_h - grid_h) / 2.0)
 
-        pad = min(LEAGUE_LOGO_PADDING, logo_size * 0.08)
+        pad = _crest_slot_pad_px(logo_size)
         slot_inner_px = logo_size - 2 * pad
 
         crest_label_expand = max(14.0, slot_inner_px * _LABEL_EXPAND_INNER_RATIO)
@@ -5030,12 +6411,38 @@ def _render_league_cell(
             crest_img_px = float(slot_inner_px)
             caption_tuple = None
 
+        row_slot_xs: list[list[float]] = []
+        for r in range(rows):
+            row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, logo_size)
+            xs_r = [grid_x0 + row_x + c * logo_size for c in range(cols)]
+            xs_row = xs_r[: max(0, min(cols, n_slots - r * cols))] or xs_r
+            row_slot_xs.append(
+                _seam_dodged_slot_xs(xs_row, logo_size, pad, logo_area_x, logo_area_inner_r)
+                if seam_dodge
+                else xs_row
+            )
+
+        row_seam_shifts: dict[int, list[float]] = {}
+
+        def _seam_shift(r: int, c: int, row_x: float) -> float:
+            if not seam_fit or not _instagram_seam_xs_cv.get():
+                return 0.0
+            if r not in row_seam_shifts:
+                n_row = min(cols, n_slots - r * cols)
+                lefts = [grid_x0 + row_x + k * logo_size + pad for k in range(n_row)]
+                row_seam_shifts[r] = (
+                    _seam_clear_column_shifts(lefts, slot_inner_px, logo_area_x, logo_area_inner_r)
+                    or [0.0] * n_row
+                )
+            shifts = row_seam_shifts[r]
+            return shifts[c] if c < len(shifts) else 0.0
+
         idx = 0
         for tm in team_rows:
             r = idx // cols
             c = idx % cols
             row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, logo_size)
-            cell_x = grid_x0 + row_x + c * logo_size
+            cell_x = row_slot_xs[r][c] + _seam_shift(r, c, row_x)
             cell_y = grid_y0 + r * logo_size
             bx = cell_x + pad
             by_slot = cell_y + pad
@@ -5092,7 +6499,7 @@ def _render_league_cell(
             r = idx // cols
             c = idx % cols
             row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, logo_size)
-            cell_x = grid_x0 + row_x + c * logo_size
+            cell_x = row_slot_xs[r][c] + _seam_shift(r, c, row_x)
             cell_y = grid_y0 + r * logo_size
             bx = cell_x + pad
             by_slot = cell_y + pad
@@ -5128,19 +6535,48 @@ def _render_league_cell(
                 )
             )
 
+    if accent_fill is not None and league.merit_geocoded_competition is not None:
+        use_trap = trapezoid_points is not None and clip_id is not None
+        title_parts.append(
+            _merit_region_outline_svg(
+                x,
+                bg_y,
+                w,
+                bg_h,
+                colour=merit_fill or accent_fill,
+                trapezoid_points=trapezoid_points if use_trap else None,
+            )
+        )
+        if use_trap:
+            assert trapezoid_points is not None
+            bottom_xs = [px for px, py in trapezoid_points if abs(py - (bg_y + bg_h)) < 0.5]
+            tag_l, tag_r = (min(bottom_xs), max(bottom_xs)) if bottom_xs else (x, x + w)
+            tag_l, tag_r = max(tag_l, x), min(tag_r, x + w)
+        else:
+            tag_l, tag_r = x, x + w
+        crest_parts.append(_merit_region_tag_svg(tag_l, tag_r - tag_l, bg_y + bg_h))
+
     clipped_body = "\n".join(title_parts)
     crest_layer_xml = "\n".join(crest_parts)
 
     if trapezoid_points is not None and clip_id is not None:
         pts = _svg_polygon_points_attr(trapezoid_points)
         poly_bg = (
-            f'<polygon points="{pts}" fill="{bg}" stroke="{cell_stroke}" stroke-width="1.00"/>'
+            f'<polygon points="{pts}" fill="{bg}" stroke="{cell_stroke}" stroke-width="1.00"/>\n'
+            f'<polygon points="{pts}" fill="url(#{CELL_SHEEN_GRADIENT_ID})" stroke="none"/>'
         )
+        accent_xml = ""
+        if accent_fill is not None and not accent_title_band:
+            xs = [p[0] for p in trapezoid_points]
+            accent_xml = _svg_rect(
+                min(xs), bg_y, max(xs) - min(xs), REGION_ACCENT_STRIP_PX, fill=accent_fill
+            )
         return (
             f'<defs><clipPath id="{xml_escape(clip_id)}">'
             f'<polygon points="{pts}"/></clipPath></defs>\n'
             f'<g clip-path="url(#{xml_escape(clip_id)})">\n'
             f"{poly_bg}\n"
+            f"{accent_xml}\n"
             f"{clipped_body}\n"
             "</g>\n"
             f"<g>\n{crest_layer_xml}\n</g>"
@@ -5148,8 +6584,14 @@ def _render_league_cell(
 
     bx = x - max(0.0, bg_bleed_l)
     bw = w + max(0.0, bg_bleed_l) + max(0.0, bg_bleed_r)
-    outline = _svg_rect(bx, y, bw, h, fill=bg, stroke=cell_stroke, stroke_width=1.0)
-    return f"{outline}\n{clipped_body}\n{crest_layer_xml}"
+    outline = _svg_rect(bx, bg_y, bw, bg_h, fill=bg, stroke=cell_stroke, stroke_width=1.0)
+    sheen = _svg_rect(bx, bg_y, bw, bg_h, fill=f"url(#{CELL_SHEEN_GRADIENT_ID})")
+    accent_xml = (
+        _svg_rect(x, bg_y, w, REGION_ACCENT_STRIP_PX, fill=accent_fill)
+        if accent_fill is not None and not accent_title_band
+        else ""
+    )
+    return f"{outline}\n{sheen}\n{accent_xml}\n{clipped_body}\n{crest_layer_xml}"
 
 
 def _tier_band_stats_line(league_count: int, total_teams: int) -> str:
@@ -5171,14 +6613,14 @@ def _tier_margin_label_svg(
     merit_competition: str | None = None,
     merit_local_offset: int = 0,
     primary_label_override: str | None = None,
+    edge_x: float | None = None,
 ) -> str:
-    """Tier caption parallel to the left pyramid/stem silhouette in the exterior margin.
+    """Horizontal tier caption right-aligned against the left silhouette (``edge_x`` at band mid).
 
-    Optionally appends a second line (farther outward) giving league and team totals for that
-    tier band when ``league_count`` and ``total_teams`` are set.
-
-    ``rotate_deg`` defaults to the tapered pyramid edge angle (tiers 1–6).
-    Stem tiers pass :data:`COUNTIES_MARGIN_TIER_LABEL_ROTATE_DEG` (vertical + 180° flip vs 90°).
+    Layout from the edge outward: short connector, tier-number chip in the band colour, then the
+    tier name with a league/team stats line beneath. ``rotate_deg`` is accepted for backwards
+    compatibility and ignored. The stats line appears when ``league_count`` and ``total_teams``
+    are set.
 
     ``tier_num`` is the **visual** band number (1..6 for women's, 1..11 for men's). The
     human-readable tier name is derived from ``gender`` so women's bands read e.g.
@@ -5195,54 +6637,201 @@ def _tier_margin_label_svg(
         merit_local_offset=merit_local_offset,
     )
     primary_text = tier_human if primary_label_override is None else primary_label_override
-    x_top, y_top, x_bottom, y_bottom = _parallel_line_from_left_pyramid_edge(
-        band_top, band_bottom, -EDGE_TIER_LABEL_OUTSET_PX
-    )
-    path_len = math.hypot(x_top - x_bottom, y_bottom - y_top)
-    max_chars = max(10, min(52, int(path_len / 9.8)))
-    label = _shorten(primary_text, max_chars)
-    font_sz = min(19.5, max(11.8, path_len / max(len(label) * 0.58, 1.0)))
-    mx = (x_top + x_bottom) / 2
-    my = (y_top + y_bottom) / 2
-    angle = _pyramid_left_edge_angle_deg_bottom_to_top() if rotate_deg is None else rotate_deg
+    label = _shorten(primary_text, 24)
+    my = (band_top + band_bottom) / 2.0
+    ex = _outline_left_x_at_y(my) if edge_x is None else float(edge_x)
+    lay = _layout()
+    chip = lay.tier_label_chip
+    chip_x1 = ex - lay.tier_label_edge_gap
+    chip_x0 = chip_x1 - chip
+    chip_bg, chip_fg = _tier_band_colors(tier_num, gender)
+    # Darkest ramp colours (tier 1 navy) barely separate from the page; lift them toward the
+    # mid-blue so the chip stays visible.
+    page_bg = PAGE_BG_WOMENS if gender == "womens" else PAGE_BG
+    chip_lum, page_lum = _hex_relative_luminance(chip_bg), _hex_relative_luminance(page_bg)
+    if (chip_lum + 0.05) / (page_lum + 0.05) < 1.8:
+        chip_bg = _mix_hex_colors(chip_bg, "#6fa8ff", 0.35)
     tier_label_fill = TIER_MARGIN_LABEL_TEXT_WOMENS if gender == "womens" else TIER_LABEL_TEXT
+    stats_fill = TIER_STATS_LABEL_TEXT_WOMENS if gender == "womens" else TIER_STATS_LABEL_TEXT
+    has_stats = league_count is not None and total_teams is not None
+    if lay.tier_label_style == "stacked":
+        return _tier_margin_label_stacked_svg(
+            tier_num,
+            label,
+            my,
+            ex,
+            chip_bg=chip_bg,
+            chip_fg=chip_fg,
+            name_fill=tier_label_fill,
+            stats_fill=stats_fill,
+            league_count=league_count if has_stats else None,
+            total_teams=total_teams if has_stats else None,
+        )
+    text_x = chip_x0 - 20.0
+    name_y = my - 19.0 if has_stats else my
     chunks: list[str] = [
-        _svg_rotated_centred_text(label, mx, my, angle, size=font_sz, fill=tier_label_fill)
+        f'<line x1="{chip_x1:.2f}" y1="{my:.2f}" x2="{ex - 4:.2f}" y2="{my:.2f}" '
+        f'stroke="{chip_bg}" stroke-width="3" stroke-linecap="round" stroke-opacity="0.9"/>',
+        f'<rect x="{chip_x0:.2f}" y="{my - chip / 2:.2f}" width="{chip:.2f}" height="{chip:.2f}" '
+        f'rx="{chip * 0.2:.2f}" fill="{chip_bg}" stroke="#ffffff" stroke-opacity="0.6" '
+        f'stroke-width="2"/>',
+        f'<rect x="{chip_x0:.2f}" y="{my - chip / 2:.2f}" width="{chip:.2f}" height="{chip:.2f}" '
+        f'rx="{chip * 0.2:.2f}" fill="url(#{CELL_SHEEN_GRADIENT_ID})"/>',
+        _svg_text(
+            str(tier_num),
+            chip_x0 + chip / 2,
+            my + chip * 0.03,
+            fill=chip_fg,
+            size=chip * (0.62 if tier_num < 10 else 0.5),
+            weight="700",
+            anchor="middle",
+            family=FONT_HEADING,
+        ),
+        _svg_text(
+            label.upper(),
+            text_x,
+            name_y,
+            fill=tier_label_fill,
+            size=40.0,
+            weight="600",
+            anchor="end",
+            family=FONT_HEADING,
+        ),
     ]
-
-    if league_count is not None and total_teams is not None:
-        stem_margin_rotate = rotate_deg is not None and math.isclose(
-            rotate_deg, COUNTIES_MARGIN_TIER_LABEL_ROTATE_DEG
-        )
-        stats_extra = (
-            EDGE_TIER_STATS_OUTSET_EXTRA_STEM_PX
-            if stem_margin_rotate
-            else EDGE_TIER_STATS_OUTSET_EXTRA_PX
-        )
-        sx_top, sy_top, sx_bottom, sy_bottom = _parallel_line_from_left_pyramid_edge(
-            band_top,
-            band_bottom,
-            -(EDGE_TIER_LABEL_OUTSET_PX + stats_extra),
-        )
-        smx = (sx_top + sx_bottom) / 2
-        smy = (sy_top + sy_bottom) / 2
-        path_s = math.hypot(sx_top - sx_bottom, sy_bottom - sy_top)
-        cap = _tier_band_stats_line(league_count, total_teams)
-        stat_sz = min(13.8, max(9.8, path_s / max(len(cap) * 0.52, 1.0)))
-        stats_fill = TIER_STATS_LABEL_TEXT_WOMENS if gender == "womens" else TIER_STATS_LABEL_TEXT
+    if has_stats:
+        assert league_count is not None and total_teams is not None
         chunks.append(
-            _svg_rotated_centred_text(
-                cap,
-                smx,
-                smy,
-                angle,
+            _svg_text(
+                _tier_band_stats_line(league_count, total_teams),
+                text_x,
+                my + 25.0,
                 fill=stats_fill,
-                size=stat_sz,
+                size=26.0,
                 weight="500",
+                anchor="end",
                 family=FONT_BODY,
             )
         )
+    return "\n".join(chunks)
 
+
+def _split_label_two_lines(text: str, max_chars: int) -> list[str]:
+    """Break ``text`` at the space that best balances two lines when it exceeds ``max_chars``."""
+    words = text.split()
+    if len(text) <= max_chars or len(words) < 2:
+        return [text]
+    best = min(
+        range(1, len(words)),
+        key=lambda i: max(len(" ".join(words[:i])), len(" ".join(words[i:]))),
+    )
+    return [" ".join(words[:best]), " ".join(words[best:])]
+
+
+def _tier_margin_label_stacked_svg(
+    tier_num: int,
+    label: str,
+    my: float,
+    ex: float,
+    *,
+    chip_bg: str,
+    chip_fg: str,
+    name_fill: str,
+    stats_fill: str,
+    league_count: int | None,
+    total_teams: int | None,
+) -> str:
+    """Narrow-gutter tier caption: chip over the tier name over a two-line stats block.
+
+    The column is centred in a fixed-width slot left of the silhouette edge ``ex``; in grid
+    mode it slides left so no part of it straddles a vertical tile seam.
+    """
+    lay = _layout()
+    chip = lay.tier_label_chip
+    name_font = chip * 0.5
+    name_lh = name_font * 1.08
+    stats_font = chip * 0.34
+    stats_lh = stats_font * 1.2
+    name_lines = _split_label_two_lines(label.upper(), 12)
+    stats_lines: list[str] = []
+    if league_count is not None and total_teams is not None:
+        stats_lines = [
+            f"{league_count} {'league' if league_count == 1 else 'leagues'}",
+            f"{total_teams} {'team' if total_teams == 1 else 'teams'}",
+        ]
+    gap_chip, gap_stats = chip * 0.2, chip * 0.1
+    stack_h = chip + gap_chip + name_lh * len(name_lines)
+    if stats_lines:
+        stack_h += gap_stats + stats_lh * len(stats_lines)
+
+    slot_w = max(chip, lay.tier_label_gutter - lay.tier_label_edge_gap - 2 * lay.page_margin_x)
+    content_w = max(
+        [chip]
+        + [len(s) * name_font * 0.52 for s in name_lines]
+        + [len(s) * stats_font * 0.52 for s in stats_lines]
+    )
+    y = my - stack_h / 2.0
+    chip_cy = y + chip / 2.0
+    # The slope runs down-left, so the stack's lowest line is closest to the silhouette.
+    ex_stack = min(ex, _outline_left_x_at_y(y + stack_h))
+    ex_chip = _outline_left_x_at_y(chip_cy)
+    gap = lay.tier_label_edge_gap
+    xc = min(ex - gap - slot_w / 2.0, ex_stack - gap - content_w / 2.0)
+    seam_pad = 16.0
+    for seam in sorted(_grid_seams_x(), reverse=True):
+        if xc - content_w / 2 - seam_pad < seam < xc + content_w / 2 + seam_pad:
+            xc = seam - seam_pad - content_w / 2
+
+    chip_x0 = xc - chip / 2.0
+    chunks: list[str] = [
+        f'<line x1="{chip_x0 + chip:.2f}" y1="{chip_cy:.2f}" x2="{ex_chip - 4:.2f}" y2="{chip_cy:.2f}" '
+        f'stroke="{chip_bg}" stroke-width="3" stroke-linecap="round" stroke-opacity="0.9"/>',
+        f'<rect x="{chip_x0:.2f}" y="{y:.2f}" width="{chip:.2f}" height="{chip:.2f}" '
+        f'rx="{chip * 0.2:.2f}" fill="{chip_bg}" stroke="#ffffff" stroke-opacity="0.6" '
+        f'stroke-width="2"/>',
+        f'<rect x="{chip_x0:.2f}" y="{y:.2f}" width="{chip:.2f}" height="{chip:.2f}" '
+        f'rx="{chip * 0.2:.2f}" fill="url(#{CELL_SHEEN_GRADIENT_ID})"/>',
+        _svg_text(
+            str(tier_num),
+            xc,
+            chip_cy + chip * 0.03,
+            fill=chip_fg,
+            size=chip * (0.62 if tier_num < 10 else 0.5),
+            weight="700",
+            anchor="middle",
+            family=FONT_HEADING,
+        ),
+    ]
+    y += chip + gap_chip
+    for line in name_lines:
+        chunks.append(
+            _svg_text(
+                line,
+                xc,
+                y + name_lh / 2.0,
+                fill=name_fill,
+                size=name_font,
+                weight="600",
+                anchor="middle",
+                family=FONT_HEADING,
+            )
+        )
+        y += name_lh
+    if stats_lines:
+        y += gap_stats
+        for line in stats_lines:
+            chunks.append(
+                _svg_text(
+                    line,
+                    xc,
+                    y + stats_lh / 2.0,
+                    fill=stats_fill,
+                    size=stats_font,
+                    weight="500",
+                    anchor="middle",
+                    family=FONT_BODY,
+                )
+            )
+            y += stats_lh
     return "\n".join(chunks)
 
 
@@ -5653,11 +7242,7 @@ def _render_pyramid_outline(
     pts_str = _svg_polygon_points_attr(
         _extended_pyramid_outline_points(stem_bottom_y, pyramid_poly_bottom_y=pyramid_poly_bottom_y)
     )
-    return (
-        f'<polygon points="{pts_str}" fill="none" stroke="{TRIANGLE_STROKE}" '
-        f'stroke-width="{TRIANGLE_STROKE_WIDTH:.1f}" '
-        f'stroke-linejoin="miter" shape-rendering="geometricPrecision"/>'
-    )
+    return _svg_outline_polygon(pts_str)
 
 
 def _tier67_separator_bar_svg() -> str:
@@ -6786,6 +8371,7 @@ def _stem_partition_roots(
     stem_inner_w: float,
     *,
     equal_weight_pairs: set[frozenset[int]],
+    x0: float = 0.0,
 ) -> None:
     if not roots:
         return
@@ -6795,7 +8381,7 @@ def _stem_partition_roots(
     gap = STEM_CHILD_GAP_PX
     n = len(roots)
     inner = max(0.0, stem_inner_w - gap * max(0, n - 1))
-    pos = 0.0
+    pos = x0
     accrued = 0.0
 
     for i, r in enumerate(roots):
@@ -6808,6 +8394,69 @@ def _stem_partition_roots(
         pos += w_blk
         if i < n - 1:
             pos += gap
+
+
+#: Instagram grid tile column (left → right) for each RFU area's Counties 1 subtrees.
+INSTAGRAM_GRID_STEM_REGION_COLUMN: dict[str, int] = {
+    "South West": 0,
+    "Midlands": 1,
+    "North": 1,
+    "London & SE": 2,
+}
+_INSTAGRAM_GRID_STEM_REGION_ORDER = ("South West", "Midlands", "North", "London & SE")
+
+
+def _stem_partition_roots_in_columns(
+    roots: list[StemTreeNode],
+    stem_inner_w: float,
+    seams_rel: Sequence[float],
+    *,
+    equal_weight_pairs: set[frozenset[int]],
+) -> list[list[StemTreeNode]] | None:
+    """Instagram grid: place each Counties 1 subtree whole in its RFU area's tile column.
+
+    Columns follow :data:`INSTAGRAM_GRID_STEM_REGION_COLUMN` (inset by
+    :data:`INSTAGRAM_GRID_STEM_SEAM_GAP_PX` at each seam); roots keep their hint order within an
+    area and areas follow :data:`_INSTAGRAM_GRID_STEM_REGION_ORDER`. A root with no known area
+    joins the column of the root before it. Returns the root groups per column, or ``None``
+    (caller falls back to full width) when there are no seams.
+    """
+    seams = [s for s in sorted(seams_rel) if 0.0 < s < stem_inner_w]
+    if len(seams) != 2 or not roots:
+        return None
+    rank = {r: i for i, r in enumerate(_INSTAGRAM_GRID_STEM_REGION_ORDER)}
+    keyed: list[tuple[int, int, StemTreeNode]] = []
+    prev_region = _INSTAGRAM_GRID_STEM_REGION_ORDER[0]
+    for i, r in enumerate(roots):
+        region = league_rfu_region(r.league)
+        if region not in rank:
+            logger.warning(
+                "Stem root %r has no RFU area; kept beside its neighbour.", r.league.league_name
+            )
+            region = prev_region
+        prev_region = region
+        keyed.append((rank[region], i, r))
+        for d in _iter_stem_subtree(r):
+            dr = league_rfu_region(d.league)
+            if d is not r and dr is not None and dr != region:
+                logger.warning(
+                    "Stem area mismatch: %r (%s) sits under root %r (%s).",
+                    d.league.league_name,
+                    dr,
+                    r.league.league_name,
+                    region,
+                )
+    groups: list[list[StemTreeNode]] = [[], [], []]
+    for rk, _i, r in sorted(keyed, key=lambda t: (t[0], t[1])):
+        groups[INSTAGRAM_GRID_STEM_REGION_COLUMN[_INSTAGRAM_GRID_STEM_REGION_ORDER[rk]]].append(r)
+    g = INSTAGRAM_GRID_STEM_SEAM_GAP_PX
+    edges = [0.0, *seams, stem_inner_w]
+    for j, group in enumerate(groups):
+        lo = edges[j] + (g if j > 0 else 0.0)
+        hi = edges[j + 1] - (g if j < len(seams) else 0.0)
+        if group:
+            _stem_partition_roots(group, hi - lo, equal_weight_pairs=equal_weight_pairs, x0=lo)
+    return groups
 
 
 def _stem_apply_multi_parent_span_layouts(
@@ -7160,6 +8809,133 @@ class StemLayout:
     stem_inner_w: float
 
 
+GRID_STEM_SEAM_GUTTER_PX = 8.0
+
+
+def _grid_stem_column_spans(stem_inner_w: float) -> list[tuple[float, float]] | None:
+    """Stem-relative x-ranges of the tile columns, each inset by a gutter at interior seams."""
+    stem_left, _ = _stem_inner_playfield()
+    rel = [s - stem_left for s in _grid_seams_x() if stem_left < s < stem_left + stem_inner_w]
+    if not rel:
+        return None
+    g = GRID_STEM_SEAM_GUTTER_PX
+    los = [0.0, *(s + g for s in rel)]
+    his = [*(s - g for s in rel), stem_inner_w]
+    return list(zip(los, his, strict=True))
+
+
+GRID_STEM_REGION_COLUMNS: dict[str, int] = {
+    "South West": 0,
+    "Midlands": 1,
+    "North": 1,
+    "London & SE": 2,
+}
+
+
+def _stem_partition_roots_into_grid_columns(
+    roots: list[StemTreeNode],
+    stem_inner_w: float,
+    *,
+    equal_weight_pairs: set[frozenset[int]],
+) -> bool:
+    """Grid mode: put each Counties 1 root, with its whole subtree, in its RFU area's tile column.
+
+    Columns follow :data:`GRID_STEM_REGION_COLUMNS` (keeping hint order within a column), so no
+    seam separates a child from its parent and the area colours stay grouped. Each column is
+    laid out by the default partition inside its span.
+    """
+    spans = _grid_stem_column_spans(stem_inner_w)
+    if spans is None or len(spans) != 3:
+        return False
+    groups: list[list[StemTreeNode]] = [[] for _ in spans]
+    for r in roots:
+        area = league_rfu_region(r.league)
+        col = GRID_STEM_REGION_COLUMNS.get(area or "")
+        if col is None:
+            logger.warning(
+                "Stem root %r has no RFU area column (%s); placed in the middle.",
+                r.league.league_name,
+                area,
+            )
+            col = 1
+        groups[col].append(r)
+        for desc in _iter_stem_subtree(r):
+            d_area = league_rfu_region(desc.league)
+            if desc is not r and d_area != area:
+                logger.warning(
+                    "Stem region mismatch: %r (%s) under root %r (%s).",
+                    desc.league.league_name,
+                    d_area,
+                    r.league.league_name,
+                    area,
+                )
+    for c, ((lo, hi), group) in enumerate(zip(spans, groups, strict=True)):
+        _stem_partition_roots(group, hi - lo, equal_weight_pairs=equal_weight_pairs, x0=lo)
+        weight = sum(_stem_branch_column_weight(r) for r in group)
+        logger.info(
+            "Stem tile column %d: %d roots (weight %.0f, %.3f per px): %s",
+            c + 1,
+            len(group),
+            weight,
+            weight / max(1e-6, hi - lo),
+            ", ".join(r.league.league_name for r in group),
+        )
+    return True
+
+
+def _stem_verify_grid_columns(
+    roots: list[StemTreeNode],
+    pure_tree_placements: dict[int, list[tuple[LeagueData, float, float]]],
+    orphan_row_positions: dict[int, list[tuple[LeagueData, float, float]]],
+    stem_inner_w: float,
+) -> int:
+    """Log stem cells that straddle a tile seam or leave their parent's span / root's column."""
+    spans = _grid_stem_column_spans(stem_inner_w)
+    if spans is None:
+        return 0
+    cell: dict[int, tuple[float, float]] = {}
+    by_name: dict[str, tuple[float, float]] = {}
+    for rows in (pure_tree_placements, orphan_row_positions):
+        for cells in rows.values():
+            for lg, x, w in cells:
+                cell[id(lg)] = by_name[lg.league_name] = (x, x + w)
+
+    def col_of(x0: float, x1: float) -> int | None:
+        for i, (lo, hi) in enumerate(spans):
+            if lo - 0.5 <= x0 and x1 <= hi + 0.5:
+                return i
+        return None
+
+    problems: list[str] = []
+    for lg_id, (x0, x1) in cell.items():
+        if col_of(x0, x1) is None:
+            problems.append(f"cell {lg_id} [{x0:.0f}, {x1:.0f}] straddles a seam")
+    for root in roots:
+        root_box = cell.get(id(root.league))
+        root_col = col_of(*root_box) if root_box else None
+        for node in _iter_stem_subtree(root):
+            box = cell.get(id(node.league))
+            if box is None:
+                continue
+            if root_col is not None and col_of(*box) != root_col:
+                problems.append(f"{node.league.league_name!r} not in its root's tile column")
+            for ch in node.children:
+                cb = cell.get(id(ch.league))
+                parent_boxes = [box] + [
+                    by_name[nm] for nm in ch.layout_span_union_parent_names if nm in by_name
+                ]
+                if cb is not None and not any(
+                    cb[0] < pb[1] and pb[0] < cb[1] for pb in parent_boxes
+                ):
+                    problems.append(
+                        f"{ch.league.league_name!r} not under parent {node.league.league_name!r}"
+                    )
+    for msg in problems:
+        logger.warning("Stem grid check: %s", msg)
+    logger.info("Stem grid check: %d violation(s).", len(problems))
+    return len(problems)
+
+
 def _stem_build_layout(
     leagues_by_tier: dict[int, list[LeagueData]],
     season: str,
@@ -7188,8 +8964,25 @@ def _stem_build_layout(
     two_into_two = _stem_two_into_two_dual_span_pairs(roots)
     for _cl, _cr, pa, pb in two_into_two:
         eq_pairs.add(frozenset({id(pa), id(pb)}))
-    _, stem_inner_w = _stem_inner_playfield()
-    _stem_partition_roots(roots, stem_inner_w, equal_weight_pairs=eq_pairs)
+    stem_left_x, stem_inner_w = _stem_inner_playfield()
+    if not _stem_partition_roots_into_grid_columns(
+        roots, stem_inner_w, equal_weight_pairs=eq_pairs
+    ):
+        root_groups = _stem_partition_roots_in_columns(
+            roots,
+            stem_inner_w,
+            [s - stem_left_x for s in _instagram_seam_xs_cv.get()],
+            equal_weight_pairs=eq_pairs,
+        )
+        if root_groups is None:
+            _stem_partition_roots(roots, stem_inner_w, equal_weight_pairs=eq_pairs)
+        else:
+            logger.info(
+                "Instagram grid stem columns: %s",
+                " | ".join(
+                    ", ".join(r.league.league_name for r in grp) or "-" for grp in root_groups
+                ),
+            )
     dual_skip = frozenset(nid for cl, cr, _, _ in two_into_two for nid in (id(cl), id(cr)))
     collided_spans = _stem_apply_multi_parent_span_layouts(
         roots, equal_weight_pairs=eq_pairs, dual_span_skip_ids=dual_skip
@@ -7301,6 +9094,7 @@ def _stem_build_layout(
         row.sort(key=lambda r: r[1])
         orphan_row_positions[t] = row
 
+    _stem_verify_grid_columns(roots, pure_tree_placements, orphan_row_positions, stem_inner_w)
     return StemLayout(
         roots=roots,
         orphans_by_tier=orphans,
@@ -7310,45 +9104,222 @@ def _stem_build_layout(
     )
 
 
+def _stem_vertical_scale() -> float:
+    return _effective_labels_under_layout_height_scale() * _stem_row_scale_cv.get()
+
+
 def _stem_scaled_counties_row_height_px() -> float:
-    return float(COUNTIES_ROW_HEIGHT) * _effective_labels_under_layout_height_scale()
+    return float(_layout().counties_row_height) * _stem_vertical_scale()
 
 
 def _stem_scaled_orphan_row_height_px() -> float:
-    return float(COUNTIES_ORPHAN_ROW_HEIGHT) * _effective_labels_under_layout_height_scale()
+    return float(_layout().counties_orphan_row_height) * _stem_vertical_scale()
 
 
 def _stem_scaled_tier_gap_px() -> float:
-    return float(COUNTIES_TIER_GAP) * _effective_labels_under_layout_height_scale()
+    return float(_layout().counties_tier_gap) * _stem_vertical_scale()
 
 
 def _stem_scaled_orphan_row_gap_px() -> float:
-    return float(STEM_ORPHAN_ROW_GAP_PX) * _effective_labels_under_layout_height_scale()
+    return float(STEM_ORPHAN_ROW_GAP_PX) * _stem_vertical_scale()
 
 
 def _stem_scaled_bottom_margin_px() -> float:
-    return float(STEM_BOTTOM_MARGIN_Y) * _effective_labels_under_layout_height_scale()
+    return float(_layout().stem_bottom_margin) * _stem_vertical_scale()
+
+
+@dataclass
+class StemRowPlan:
+    """One horizontal row of stem league cells (absolute canvas x, width)."""
+
+    top: float
+    cell_h: float
+    cells: list[tuple[LeagueData, float, float]]
+
+
+@dataclass
+class StemTierPlan:
+    tier_num: int
+    leagues: list[LeagueData]
+    band_top: float
+    band_bottom: float
+    rows: list[StemRowPlan]
+
+
+def _stem_render_plan(
+    leagues_by_tier: dict[int, list[LeagueData]], layout: StemLayout | None
+) -> tuple[list[StemTierPlan], float]:
+    """Parent-aligned row geometry for every stem tier plus the stem bottom y.
+
+    Each tier draws its tree placements in one row; orphan / demoted leagues get a second, shorter
+    row beneath (or the main row when the tier has no tree placements).
+    """
+    if layout is None:
+        return [], _pyramid_bottom_y()
+    stem_tiers = sorted(t for t in leagues_by_tier if t >= 7 and leagues_by_tier.get(t))
+    cursor_y = _stem_content_top_y()
+    row_h = _stem_scaled_counties_row_height_px()
+    oph_h = _stem_scaled_orphan_row_height_px()
+    oph_gap = _stem_scaled_orphan_row_gap_px()
+    tier_gap = _stem_scaled_tier_gap_px()
+    trim = _stem_row_playable_vertical_trim_px()
+    stem_left_x, _stem_inner_w = _stem_inner_playfield()
+    plans: list[StemTierPlan] = []
+
+    for tier_num in stem_tiers:
+        pure = list(layout.pure_tree_placements.get(tier_num, []))
+        orphan = list(layout.orphan_row_positions.get(tier_num, []))
+        if not pure and not orphan:
+            continue
+        row_sets: list[tuple[list, float]] = [(pure, row_h)] if pure else [(orphan, row_h)]
+        if pure and orphan:
+            row_sets.append((orphan, oph_h))
+        band_top = cursor_y
+        rows: list[StemRowPlan] = []
+        for ri, (cells_rel, nominal_h) in enumerate(row_sets):
+            if ri > 0:
+                cursor_y += oph_gap
+            cells_abs = [(lg, stem_left_x + lx, lw) for lg, lx, lw in cells_rel]
+            rows.append(StemRowPlan(top=cursor_y, cell_h=nominal_h - trim, cells=cells_abs))
+            cursor_y += nominal_h
+        plans.append(
+            StemTierPlan(tier_num, list(leagues_by_tier[tier_num]), band_top, cursor_y, rows)
+        )
+        cursor_y += tier_gap
+
+    if not plans:
+        return [], _pyramid_bottom_y()
+    return plans, cursor_y + _stem_scaled_bottom_margin_px()
 
 
 def _stem_extension_bottom_y(
     leagues_by_tier: dict[int, list[LeagueData]], layout: StemLayout | None
 ) -> float:
-    if layout is None:
-        return _pyramid_bottom_y()
-    stem_tiers = sorted(t for t in leagues_by_tier if t >= 7)
-    cursor_y = _stem_content_top_y()
-    row_h = _stem_scaled_counties_row_height_px()
-    oph_h_blk = _stem_scaled_orphan_row_gap_px() + _stem_scaled_orphan_row_height_px()
-    gap_between = _stem_scaled_tier_gap_px()
-    for tier_num in stem_tiers:
-        leagues = leagues_by_tier.get(tier_num, [])
-        if not leagues:
-            continue
-        orphan_band = 0.0
-        if layout.orphan_row_positions.get(tier_num) and layout.pure_tree_placements.get(tier_num):
-            orphan_band = oph_h_blk
-        cursor_y += row_h + orphan_band + gap_between
-    return cursor_y + _stem_scaled_bottom_margin_px()
+    _plans, bottom = _stem_render_plan(leagues_by_tier, layout)
+    return bottom
+
+
+def _grid_page_height_px(canvas_w: float, grid: tuple[int, int]) -> int:
+    """Page height giving 3:4 tiles for a ``(rows, cols)`` mosaic of width ``canvas_w``."""
+    rows, cols = grid
+    return int(round(canvas_w * 4.0 * rows / (3.0 * cols)))
+
+
+def _stem_tier_bottoms_rel(
+    leagues_by_tier: dict[int, list[LeagueData]], layout: StemLayout | None
+) -> tuple[list[float], float]:
+    """Stem tier bottoms and stem bottom, relative to :func:`_stem_content_top_y`."""
+    plans, bottom = _stem_render_plan(leagues_by_tier, layout)
+    top = _stem_content_top_y()
+    return [p.band_bottom - top for p in plans], bottom - top
+
+
+def _fit_grid_layout_vertically(
+    lay: PyramidLayout,
+    leagues_by_tier: dict[int, list[LeagueData]],
+    stem_layout: StemLayout | None,
+    page_h: float,
+) -> PyramidLayout:
+    """Solve band / Counties row heights so the page fills ``page_h`` exactly and seams miss crests.
+
+    Tiers ``1..k`` (``grid_first_row_tiers``) split the first tile row below the header, so
+    the first horizontal seam sits in the gap between bands ``k`` and ``k+1``. Tiers ``k+1..6``
+    share one height and Counties rows another; both are chosen so the second seam falls in
+    the gap between two stem tiers (whichever stem tier gives the most balanced heights) and
+    the stem ends exactly at the footer margin. Any further seams are left unaligned.
+    """
+    assert lay.grid is not None
+    rows = lay.grid[0]
+    s = _effective_labels_under_layout_height_scale()
+    k = max(1, min(int(lay.grid_first_row_tiers), PYRAMID_NUM_BANDS - 1))
+    n_low = PYRAMID_NUM_BANDS - k
+    p0 = lay.page_margin_top + lay.title_strip_height
+    seam1 = page_h / rows if rows >= 2 else p0 + (page_h - p0) * 0.4
+    b_top = (seam1 - p0) / k
+    orphan_ratio = lay.counties_orphan_row_height / lay.counties_row_height
+
+    def profile(r: float) -> tuple[list[float], float, float]:
+        trial = replace(lay, counties_row_height=r, counties_orphan_row_height=r * orphan_ratio)
+        with _pyramid_layout_scope(trial):
+            bottoms, total = _stem_tier_bottoms_rel(leagues_by_tier, stem_layout)
+            sep = _stem_content_top_y() - _pyramid_bottom_y()
+        return bottoms, total, sep
+
+    ra, rb = 100.0, 200.0
+    bots_a, tot_a, sep = profile(ra)
+    bots_b, tot_b, _ = profile(rb)
+    if not bots_a or len(bots_a) != len(bots_b):
+        return lay
+    gap = lay.counties_tier_gap * s
+    stem_end = page_h - lay.page_margin_bottom
+    tot_slope = (tot_b - tot_a) / (rb - ra)
+    tot_icpt = tot_a - tot_slope * ra
+
+    def heights_for_floor(pyramid_bottom: float) -> float:
+        return (pyramid_bottom - seam1) / n_low
+
+    best: tuple[float, float, float] | None = None
+    last2 = lay.grid_second_row_last_tier
+    if rows >= 3 and last2 is not None and last2 <= PYRAMID_NUM_BANDS:
+        seam2 = 2.0 * page_h / rows
+        pyramid_bottom = seam2 - sep / 2.0
+        r = (stem_end - pyramid_bottom - sep - tot_icpt) / tot_slope
+        best = (0.0, r, heights_for_floor(pyramid_bottom))
+    elif rows >= 3:
+        seam2 = 2.0 * page_h / rows
+        for m in range(len(bots_a) - 1):
+            if last2 is not None and m != last2 - PYRAMID_NUM_BANDS - 1:
+                continue
+            slope_m = (bots_b[m] - bots_a[m]) / (rb - ra)
+            icpt_m = bots_a[m] - slope_m * ra
+            denom = tot_slope - slope_m
+            if denom <= 1e-9:
+                continue
+            r = (stem_end - seam2 - (tot_icpt - icpt_m) + gap / 2.0) / denom
+            pyramid_bottom = seam2 - gap / 2.0 - sep - (slope_m * r + icpt_m)
+            b_low = heights_for_floor(pyramid_bottom)
+            if r <= 0 or b_low <= 0:
+                continue
+            score = min(b_low, 1.1 * r)
+            if best is None or score > best[0]:
+                best = (score, r, b_low)
+    if best is None:
+        # No usable stem seam: keep the nominal band ratio and stretch rows to fill.
+        b_low = lay.pyramid_band_heights[-1] * s if lay.pyramid_band_heights else b_top
+        pyramid_bottom = seam1 + n_low * b_low
+        r = (stem_end - pyramid_bottom - sep - tot_icpt) / tot_slope
+        best = (0.0, r, b_low)
+    _, r, b_low = best
+    logger.info(
+        "Instagram %dx%d fit (row 2 ends at tier %s): tiers 1-%d %.0f px, tiers %d-6 %.0f px, "
+        "Counties rows %.0f px.",
+        rows,
+        lay.grid[1],
+        last2 if last2 is not None else "auto",
+        k,
+        b_top,
+        k + 1,
+        b_low,
+        r,
+    )
+    return replace(
+        lay,
+        pyramid_band_heights=tuple([b_top / s] * k + [b_low / s] * n_low),
+        counties_row_height=r,
+        counties_orphan_row_height=r * orphan_ratio,
+    )
+
+
+def _svg_outline_polygon(pts: str) -> str:
+    return (
+        f'<polygon points="{pts}" fill="none" stroke="{TRIANGLE_GLOW_COLOR}" '
+        f'stroke-opacity="0.35" stroke-width="{TRIANGLE_STROKE_WIDTH * 3:.1f}" '
+        f'stroke-linejoin="round" filter="url(#{OUTLINE_GLOW_FILTER_ID})"/>\n'
+        f'<polygon points="{pts}" fill="none" stroke="{TRIANGLE_STROKE}" '
+        f'stroke-opacity="{TRIANGLE_STROKE_OPACITY}" '
+        f'stroke-width="{TRIANGLE_STROKE_WIDTH:.1f}" '
+        f'stroke-linejoin="round" shape-rendering="geometricPrecision"/>'
+    )
 
 
 @dataclass
@@ -7370,57 +9341,25 @@ def _render_stem_extension(
     mens_merge_merit_leagues: bool = False,
     labels_under_valid_crests: bool = False,
 ) -> StemExtensionLayout:
-    stem_tiers = sorted(t for t in leagues_by_tier if t >= 7)
-    if (
-        layout is None
-        or stem_bottom_y <= _effective_pyramid_interior_floor_y() + 0.05
-        or not stem_tiers
-        or not any(leagues_by_tier.get(t) for t in stem_tiers)
-    ):
+    plans, _bottom = _stem_render_plan(leagues_by_tier, layout)
+    if not plans or stem_bottom_y <= _effective_pyramid_interior_floor_y() + 0.05:
         return StemExtensionLayout(stem_bottom_y=_effective_pyramid_interior_floor_y(), parts=[])
 
     parts: list[str] = []
-    content_top = _stem_content_top_y()
-
-    parts.append(_tier67_separator_bar_svg())
-
-    stem_left_x, stem_inner_w = _stem_inner_playfield()
-    cursor_y = content_top
-
-    for tier_num in stem_tiers:
-        leagues = _sorted_stem_leagues_at_tier(
-            tier_num,
-            leagues_by_tier[tier_num],
-            season,
-            leagues_by_tier=leagues_by_tier,
-            parent_overrides=parent_overrides,
-        )
-        if not leagues:
-            continue
-
-        band_top = cursor_y
-
-        pure_cells = layout.pure_tree_placements.get(tier_num, [])
-        orphan_cells = layout.orphan_row_positions.get(tier_num, [])
-        counties_row_px = _stem_scaled_counties_row_height_px()
-        orphan_row_px = _stem_scaled_orphan_row_height_px()
-        orphan_gap_px = _stem_scaled_orphan_row_gap_px()
-        tier_gap_px = _stem_scaled_tier_gap_px()
-        cell_h = counties_row_px - _stem_row_playable_vertical_trim_px()
-        row_top = cursor_y
-
-        if pure_cells:
-            for lg, lx, lw in pure_cells:
+    for plan in plans:
+        tier_num = plan.tier_num
+        for row in plan.rows:
+            for lg, x_abs, w_abs in row.cells:
                 bg, title_color = _league_cell_tier_colors(
                     lg, tier_num, "mens", mens_merge_merit_leagues=mens_merge_merit_leagues
                 )
                 parts.append(
                     _render_league_cell(
                         lg,
-                        stem_left_x + lx,
-                        row_top,
-                        lw,
-                        cell_h,
+                        x_abs,
+                        row.top,
+                        w_abs,
+                        row.cell_h,
                         bg,
                         title_color,
                         season,
@@ -7429,55 +9368,7 @@ def _render_stem_extension(
                         labels_under_valid_crests=labels_under_valid_crests,
                     )
                 )
-            cursor_y += counties_row_px
-            if orphan_cells:
-                cursor_y += orphan_gap_px
-                oph_h = orphan_row_px - _stem_row_playable_vertical_trim_px()
-                oph_top = cursor_y
-                for lg, lx, lw in orphan_cells:
-                    bg, title_color = _league_cell_tier_colors(
-                        lg, tier_num, "mens", mens_merge_merit_leagues=mens_merge_merit_leagues
-                    )
-                    parts.append(
-                        _render_league_cell(
-                            lg,
-                            stem_left_x + lx,
-                            oph_top,
-                            lw,
-                            oph_h,
-                            bg,
-                            title_color,
-                            season,
-                            crest_href_remap=crest_href_remap,
-                            prefix_merged_merit_competition=mens_merge_merit_leagues,
-                            labels_under_valid_crests=labels_under_valid_crests,
-                        )
-                    )
-                cursor_y += orphan_row_px
-        elif orphan_cells:
-            for lg, lx, lw in orphan_cells:
-                bg, title_color = _league_cell_tier_colors(
-                    lg, tier_num, "mens", mens_merge_merit_leagues=mens_merge_merit_leagues
-                )
-                parts.append(
-                    _render_league_cell(
-                        lg,
-                        stem_left_x + lx,
-                        row_top,
-                        lw,
-                        cell_h,
-                        bg,
-                        title_color,
-                        season,
-                        crest_href_remap=crest_href_remap,
-                        prefix_merged_merit_competition=mens_merge_merit_leagues,
-                        labels_under_valid_crests=labels_under_valid_crests,
-                    )
-                )
-            cursor_y += counties_row_px
 
-        band_bottom = cursor_y
-        tier_team_sum = sum(lg.team_count for lg in leagues)
         margin_override = None
         if merit_competition is not None:
             margin_override = _merit_band_margin_primary_label(
@@ -7491,18 +9382,15 @@ def _render_stem_extension(
             _tier_margin_label_svg(
                 tier_num,
                 season,
-                band_top,
-                band_bottom,
-                rotate_deg=COUNTIES_MARGIN_TIER_LABEL_ROTATE_DEG,
-                league_count=len(leagues),
-                total_teams=tier_team_sum,
+                plan.band_top,
+                plan.band_bottom,
+                league_count=len(plan.leagues),
+                total_teams=sum(lg.team_count for lg in plan.leagues),
                 merit_competition=merit_competition,
                 merit_local_offset=merit_local_offset,
                 primary_label_override=margin_override,
             )
         )
-
-        cursor_y += tier_gap_px
 
     return StemExtensionLayout(stem_bottom_y=stem_bottom_y, parts=parts)
 
@@ -7530,6 +9418,8 @@ def render_pyramid_svg(
     labels_under_layout_height_scale: float | None = None,
     diagram_main_title: str | None = None,
     diagram_subtitle: str | None = None,
+    layout: PyramidLayout | None = None,
+    instagram_grid: bool = False,
 ) -> str:
     """Render the full pyramid: tiers 1–6 taper plus integrated Counties stem (tier 7–11).
 
@@ -7569,8 +9459,37 @@ def render_pyramid_svg(
     for the club label (tier stem included). Pyramid band span and Counties stem row heights scale by
     :data:`LEAGUE_LABELS_UNDER_VERTICAL_HEIGHT_SCALE` (or ``labels_under_layout_height_scale``, ≥ 1)
     within the active canvas scope so captions gain vertical room without changing the triangle width.
+
+    ``layout`` swaps page proportions (default :data:`DEFAULT_PYRAMID_LAYOUT`). Grid layouts such as
+    :data:`INSTAGRAM_3X3_LAYOUT` fix the canvas width, size the page to exact 3:4 tiles and refit
+    band / Counties row heights around the tile seams (:func:`_fit_grid_layout_vertically`).
+
+    When ``instagram_grid`` is True (men's national / All Leagues only) the canvas is re-proportioned
+    to exactly 9:8 for a 3 × 2 Instagram profile-grid mosaic (:func:`instagram_grid_canvas_size`):
+    the band height puts the boundary below :data:`INSTAGRAM_GRID_SEAM_AFTER_TIER` on ``y = H/2``,
+    Counties stem rows stretch to fill the lower half, and the hero header / footer are kept
+    between the ``x = W/3`` and ``x = 2W/3`` seams.
     """
     is_merit = merit_competition is not None
+    lay0 = layout or DEFAULT_PYRAMID_LAYOUT
+    if instagram_grid and (is_merit or gender != "mens"):
+        raise ValueError("instagram_grid supports the men's national pyramid only")
+    if instagram_grid and lay0.grid is not None:
+        raise ValueError("instagram_grid cannot be combined with a grid layout")
+    merit_legend_comps: list[str] = []
+    if mens_merge_merit_leagues and gender == "mens" and not is_merit:
+        area_rank = {a: i for i, a in enumerate(_MERIT_LEGEND_AREA_ORDER)}
+        comp_area: dict[str, int] = {}
+        for lg in leagues:
+            comp = lg.merit_geocoded_competition
+            if comp in MERIT_COMPETITION_COLORS and not getattr(
+                lg, "merit_chain_placeholder", False
+            ):
+                rank = area_rank.get(league_rfu_region(lg) or "", len(area_rank))
+                comp_area[comp] = min(rank, comp_area.get(comp, rank))
+        merit_legend_comps = sorted(comp_area, key=lambda c: (comp_area[c], c))
+    if merit_legend_comps and lay0.header_style == "hero":
+        lay0 = replace(lay0, title_strip_height=lay0.title_strip_height + HERO_MERIT_LEGEND_ROW_PX)
 
     lu_layout_scale = 1.0
     if labels_under_valid_crests:
@@ -7636,11 +9555,52 @@ def render_pyramid_svg(
         ),
     )
 
+    reserve_left = lay0.tier_label_gutter
+    reserve_right = reserve_left if lay0.grid is not None else 0.0
+    canvas_w = int(math.ceil(canvas_w + reserve_left + reserve_right))
+    if lay0.canvas_width is not None:
+        canvas_w = int(lay0.canvas_width)
+    grid_page_h = _grid_page_height_px(canvas_w, lay0.grid) if lay0.grid is not None else None
+    layout_stack = contextlib.ExitStack()
+
+    grid_size: tuple[int, int] | None = None
+    grid_band_h: float | None = None
+    if instagram_grid:
+        grid_size = instagram_grid_canvas_size(canvas_w)
+        canvas_w = grid_size[0]
+        # Mirror the label gutter inside the fixed canvas so the pyramid and stem centre on W/2.
+        reserve_right = reserve_left
+        grid_band_h = (grid_size[1] / 2.0 - _pyramid_top_y()) / INSTAGRAM_GRID_SEAM_AFTER_TIER
+        lo, hi = INSTAGRAM_GRID_BAND_HEIGHT_RANGE
+        if not lo <= grid_band_h <= hi:
+            logger.warning(
+                "Instagram grid band height %.1f px is outside %.0f–%.0f px.", grid_band_h, lo, hi
+            )
+        logger.info(
+            "Instagram grid canvas %d×%d (band height %.1f px, seam y=%d below tier %d).",
+            grid_size[0],
+            grid_size[1],
+            grid_band_h,
+            grid_size[1] // 2,
+            INSTAGRAM_GRID_SEAM_AFTER_TIER,
+        )
+
     with (
+        _pyramid_layout_scope(lay0),
+        layout_stack,
         _canvas_width_scope(float(canvas_w)),
+        _side_reserve_scope(reserve_left, reserve_right),
+        _region_mode_scope(gender == "mens" and not is_merit),
         _merit_pyramid_band_row_divisor_scope(merit_max_tier if is_merit else None),
         _labels_under_layout_height_scale_scope(lu_layout_scale),
         _labels_under_caption_cell_adjustments_scope(labels_under_valid_crests),
+        _pyramid_band_height_override_scope(grid_band_h),
+        _instagram_seam_xs_scope(
+            [canvas_w * k / INSTAGRAM_GRID_COLS for k in range(1, INSTAGRAM_GRID_COLS)]
+            if grid_size is not None
+            else ()
+        ),
+        contextlib.ExitStack() as grid_stack,
     ):
         merit_interior_floor_y: float | None = (
             (
@@ -7708,6 +9668,12 @@ def render_pyramid_svg(
                     stem_forest=stem_forest_prebuilt,
                 )
                 stem_bottom_y = _stem_extension_bottom_y(leagues_by_tier, stem_layout)
+                if grid_page_h is not None and stem_layout is not None:
+                    fitted = _fit_grid_layout_vertically(
+                        lay0, leagues_by_tier, stem_layout, float(grid_page_h)
+                    )
+                    layout_stack.enter_context(_pyramid_layout_scope(fitted))
+                    stem_bottom_y = _stem_extension_bottom_y(leagues_by_tier, stem_layout)
             elif is_merit:
                 # Merit: variable-depth taper (all local tiers as trapezoid bands); no rectangular stem.
                 slots = {}
@@ -7728,6 +9694,30 @@ def render_pyramid_svg(
                     logger.info(
                         "Women's pyramid: feeder nesting unavailable — equal-width tier bands."
                     )
+
+            if grid_size is not None and stem_layout is not None:
+                content_top = _stem_content_top_y()
+                natural_extent = stem_bottom_y - content_top
+                if natural_extent > 0:
+                    target_bottom = grid_size[1] - PAGE_MARGIN_BOTTOM
+                    stem_scale = (target_bottom - content_top) / natural_extent
+                    stem_scale = min(max(stem_scale, 1.0), INSTAGRAM_GRID_STEM_SCALE_MAX)
+                    grid_stack.enter_context(_stem_row_scale_scope(stem_scale))
+                    stem_bottom_y = _stem_extension_bottom_y(leagues_by_tier, stem_layout)
+                    logger.info("Instagram grid: Counties stem rows scaled ×%.3f.", stem_scale)
+            elif mens_merge_merit_leagues and stem_layout is not None and lay0.grid is None:
+                content_top = _stem_content_top_y()
+                natural_extent = stem_bottom_y - content_top
+                target_bottom = (
+                    canvas_w * ALL_LEAGUES_TARGET_HEIGHT_RATIO - _layout().page_margin_bottom
+                )
+                if natural_extent > 0 and target_bottom > stem_bottom_y:
+                    stem_scale = min(
+                        (target_bottom - content_top) / natural_extent, ALL_LEAGUES_STEM_SCALE_MAX
+                    )
+                    grid_stack.enter_context(_stem_row_scale_scope(stem_scale))
+                    stem_bottom_y = _stem_extension_bottom_y(leagues_by_tier, stem_layout)
+                    logger.info("All Leagues: Counties stem rows scaled ×%.3f.", stem_scale)
 
             merit_pyramid_band_orders: dict[int, list[LeagueData]] | None = None
             merit_equal_column_templates: dict[int, BandLayout] | None = None
@@ -7764,13 +9754,7 @@ def render_pyramid_svg(
                 if not crest_href_remap:
                     crest_href_remap = None
 
-            parts: list[str] = []
-            parts.append(
-                _render_pyramid_outline(
-                    stem_bottom_y,
-                    pyramid_poly_bottom_y=(merit_interior_floor_y if is_merit else None),
-                )
-            )
+            parts: list[str] = [""]
             tier_loop = range(1, merit_max_tier + 1) if is_merit else range(1, 7)
             for tier_num in tier_loop:
                 parts.append(
@@ -7811,11 +9795,36 @@ def render_pyramid_svg(
                     labels_under_valid_crests=labels_under_valid_crests,
                 )
                 parts.extend(stem.parts)
+            parts[0] = _render_pyramid_outline(
+                stem_bottom_y,
+                pyramid_poly_bottom_y=(merit_interior_floor_y if is_merit else None),
+            )
 
-            image_height = int(stem_bottom_y + PAGE_MARGIN_BOTTOM)
+            image_height = int(stem_bottom_y + _layout().page_margin_bottom)
+            grid_pad_x = 0.0
+            if grid_page_h is not None:
+                natural_h = int(math.ceil(stem_bottom_y + _layout().page_margin_bottom - 0.5))
+                if natural_h > grid_page_h:
+                    assert lay0.grid is not None
+                    rows_g, cols_g = lay0.grid
+                    wider = int(math.ceil(natural_h * 3.0 * cols_g / (4.0 * rows_g)))
+                    grid_pad_x = (wider - canvas_w) / 2.0
+                    logger.warning(
+                        "Grid layout overflows %d px; padding width to %d px to keep 3:4 tiles.",
+                        grid_page_h,
+                        wider,
+                    )
+                    grid_page_h = natural_h
+                image_height = int(grid_page_h)
+            if grid_size is not None:
+                if image_height > grid_size[1]:
+                    logger.warning(
+                        "Instagram grid: content needs %d px but the 9:8 canvas is %d px tall.",
+                        image_height,
+                        grid_size[1],
+                    )
+                image_height = grid_size[1]
 
-            title_y = PAGE_MARGIN_TOP + TITLE_STRIP_HEIGHT / 2 - 14
-            subtitle_y = PAGE_MARGIN_TOP + TITLE_STRIP_HEIGHT / 2 + 18
             page_bg = PAGE_BG_WOMENS if gender == "womens" else PAGE_BG
             subtitle_fill = SUBTITLE_FILL_WOMENS if gender == "womens" else SUBTITLE_FILL_MENS
             if diagram_main_title is not None:
@@ -7823,25 +9832,44 @@ def render_pyramid_svg(
             elif is_merit:
                 comp_display = (merit_competition or "").replace("_", " ")
                 main_title = f"{comp_display.upper()} MERIT PYRAMID".strip()
+            elif gender == "womens":
+                main_title = "ENGLISH WOMEN'S RUGBY PYRAMID"
             else:
                 main_title = "ENGLISH RUGBY PYRAMID"
             if diagram_subtitle is not None:
                 subtitle_text = diagram_subtitle
             elif is_merit:
                 comp_display = (merit_competition or "").replace("_", " ")
-                subtitle_text = f"{comp_display}, {short_season(season)}"
+                subtitle_text = f"{comp_display} merit leagues"
             elif gender == "womens":
-                subtitle_text = f"Women's leagues, {short_season(season)}"
+                subtitle_text = "Women's leagues"
             elif mens_merge_merit_leagues:
-                subtitle_text = f"Men's pyramid + merit leagues, {short_season(season)}"
+                subtitle_text = "Men's pyramid + merit leagues"
             else:
-                subtitle_text = f"Men's leagues, {short_season(season)}"
+                subtitle_text = "Men's leagues"
+            real_leagues = [
+                lg
+                for ls in leagues_by_tier.values()
+                for lg in ls
+                if not getattr(lg, "merit_chain_placeholder", False)
+                and not getattr(lg, "merit_column_spacer", False)
+            ]
+            tiers_with_data = sum(1 for ls in leagues_by_tier.values() if ls)
+            stats_bits = [
+                f"{tiers_with_data} tiers",
+                f"{len(real_leagues)} leagues",
+                f"{sum(lg.team_count for lg in real_leagues):,} teams",
+            ]
+            stats_text = "  ·  ".join(stats_bits)
+            season_label = short_season(season).replace("-", "–")
+
             export_w = int(canvas_w)
             merit_crop_tx = 0.0
             if is_merit:
                 title_half = max(
                     340.0,
-                    max(len(main_title) * 18.5, len(subtitle_text) * 10.0) * 0.5 + 36.0,
+                    len(main_title) * HERO_TITLE_FONT_PX * 0.26 + 36.0,
+                    len(stats_text) * 8.5 + 36.0,
                 )
                 outline_pts = _extended_pyramid_outline_points(
                     stem_bottom_y,
@@ -7850,11 +9878,7 @@ def render_pyramid_svg(
                 min_ox = min(p[0] for p in outline_pts)
                 max_ox = max(p[0] for p in outline_pts)
                 sw = float(TRIANGLE_STROKE_WIDTH)
-                left_gutter = (
-                    EDGE_TIER_LABEL_OUTSET_PX
-                    + EDGE_TIER_STATS_OUTSET_EXTRA_PX
-                    + MERIT_SVG_TIGHT_BOUNDS_EXTRA_LEFT
-                )
+                left_gutter = TIER_LABEL_GUTTER_PX + MERIT_SVG_TIGHT_BOUNDS_EXTRA_RIGHT
                 right_gutter = MERIT_SVG_TIGHT_BOUNDS_EXTRA_RIGHT
                 cmin0 = min_ox - left_gutter - sw
                 cmax0 = max_ox + right_gutter + sw
@@ -7870,52 +9894,46 @@ def render_pyramid_svg(
                 merit_crop_tx = -cmin
                 cx_title = cx_p
             else:
-                cx_title = float(canvas_w) / 2.0
-            if mens_merge_merit_leagues and gender == "mens" and not is_merit:
-                season_short_s = short_season(season)
-                subtitle_el = _svg_text_tspans(
-                    cx_title,
-                    subtitle_y,
-                    (
-                        ("Men's pyramid + ", subtitle_fill),
-                        ("merit leagues", MERIT_MERGED_LEAGUE_CELL_BG_MENS),
-                        (f", {season_short_s}", subtitle_fill),
-                    ),
-                    size=16.0,
-                    weight="500",
-                    anchor="middle",
+                cx_title = _pyramid_center_x()
+            cx_footer = cx_title
+            if grid_size is not None:
+                left_seam = export_w / INSTAGRAM_GRID_COLS
+                right_seam = export_w - left_seam
+                header_half = _hero_header_half_width(
+                    main_title=main_title,
+                    info_line=f"{subtitle_text}  ·  {stats_text}",
+                    show_region_legend=_region_mode_active(),
+                    show_merit_legend=mens_merge_merit_leagues and _region_mode_active(),
                 )
-            else:
-                subtitle_el = _svg_text(
-                    subtitle_text,
-                    cx_title,
-                    subtitle_y,
-                    fill=subtitle_fill,
-                    size=16.0,
-                    weight="500",
-                    anchor="middle",
-                )
+                cx_title = _clamp_centre_between_seams(cx_title, header_half, left_seam, right_seam)
+                cx_footer = export_w / 2.0
 
-            watermark_el = "\n".join(
-                _page_watermark_svg(float(export_w), title_y, page_bg, merit_crop_tx=merit_crop_tx)
+            title_parts = _hero_header_svg(
+                cx_title,
+                main_title=main_title,
+                subtitle_text=subtitle_text,
+                stats_text=stats_text,
+                season_label=season_label,
+                subtitle_fill=subtitle_fill,
+                merit_highlight=mens_merge_merit_leagues and gender == "mens" and not is_merit,
+                show_region_legend=_region_mode_active(),
+                show_merit_legend=mens_merge_merit_leagues and _region_mode_active(),
+                merit_competitions=merit_legend_comps if _region_mode_active() else (),
             )
-            title_parts = [
-                _svg_text(
-                    main_title,
-                    cx_title,
-                    title_y,
-                    fill=TITLE_TEXT,
-                    size=34.0,
-                    weight="700",
-                    anchor="middle",
-                    family=FONT_HEADING,
-                ),
-                subtitle_el,
-            ]
+            if lay0.grid is not None:
+                cx_footer = export_w / 2.0
+            footer_el = _page_footer_svg(
+                cx_footer,
+                float(image_height),
+                page_bg,
+            )
 
-            body = "\n".join(title_parts + parts)
+            body = "\n".join(title_parts + parts + [footer_el])
             if is_merit:
                 body = f'<g transform="translate({merit_crop_tx:.2f}, 0)">\n' f"{body}\n" f"</g>"
+            if grid_pad_x > 0:
+                export_w = int(round(canvas_w + 2 * grid_pad_x))
+                body = f'<g transform="translate({grid_pad_x:.2f}, 0)">\n{body}\n</g>'
 
             svg = (
                 f'<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n'
@@ -7924,8 +9942,8 @@ def render_pyramid_svg(
                 f'viewBox="0 0 {export_w} {image_height}" '
                 f'width="{export_w}" height="{image_height}">\n'
                 f"{_font_import_style_svg()}\n"
-                f'<rect x="0" y="0" width="{export_w}" height="{image_height}" fill="{page_bg}"/>\n'
-                f"{watermark_el}\n"
+                f"{_pyramid_svg_defs()}\n"
+                f"{_page_background_svg(export_w, image_height, page_bg)}\n"
                 f"{body}\n"
                 f"</svg>\n"
             )
@@ -9641,7 +11659,23 @@ def _wait_for_pyramid_crest_images(page, *, timeout_ms: float) -> None:
         )
 
 
-def _stitch_png_tiles(tiles: list, out_path: Path) -> None:
+def instagram_grid_raster_size(svg_width: int, scale: float) -> tuple[int, int]:
+    """Exact 9:8 pixel size closest to ``svg_width * scale`` (width a multiple of 9)."""
+    w = max(9, int(round(svg_width * float(scale) / 9.0)) * 9)
+    return w, w * 8 // 9
+
+
+def _exact_raster_tile_height_css(svg_height: int, out_height: int) -> int:
+    """Largest capture tile height that splits ``svg_height`` evenly into whole output pixels."""
+    for t in range(PNG_TILE_HEIGHT_CSS, 255, -1):
+        if svg_height % t == 0 and (t * out_height) % svg_height == 0:
+            return t
+    return PNG_TILE_HEIGHT_CSS
+
+
+def _stitch_png_tiles(
+    tiles: list, out_path: Path, *, exact_size: tuple[int, int] | None = None
+) -> None:
     from PIL import Image as PILImage
 
     if not tiles:
@@ -9654,6 +11688,9 @@ def _stitch_png_tiles(tiles: list, out_path: Path) -> None:
             raise RuntimeError(f"PNG tile width mismatch: expected {out_w}, got {img.width}")
         canvas.paste(img, (0, y))
         y += img.height
+    if exact_size is not None and canvas.size != tuple(exact_size):
+        logger.info("Resizing stitched PNG %s → %s", canvas.size, tuple(exact_size))
+        canvas = canvas.resize(tuple(exact_size), PILImage.Resampling.LANCZOS)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(out_path, format="PNG")
 
@@ -9665,6 +11702,7 @@ def rasterise_svg_to_png(
     scale: float = 1.0,
     image_poll_timeout_ms: float = 120_000.0,
     tile_height_css: int = PNG_TILE_HEIGHT_CSS,
+    exact_size: tuple[int, int] | None = None,
 ) -> None:
     """Render ``svg_path`` to ``png_path`` using Playwright (Chromium).
 
@@ -9736,7 +11774,7 @@ def rasterise_svg_to_png(
                 )
                 tiles.append(Image.open(io.BytesIO(png_bytes)).convert("RGBA"))
 
-            _stitch_png_tiles(tiles, png_path)
+            _stitch_png_tiles(tiles, png_path, exact_size=exact_size)
             logger.info(
                 "Wrote %s (%d×%d px, %d tile(s), scale=%.2f)",
                 png_path,
@@ -9938,14 +11976,25 @@ def _write_pyramid_svg_and_png(
                 svg_path.name,
                 args.png_scale,
             )
+            grid_raster = getattr(args, "instagram_grid", False)
+            exact_size: tuple[int, int] | None = None
+            tile_h_css = PNG_TILE_HEIGHT_CSS
+            raster_scale = args.png_scale
+            if grid_raster:
+                svg_w, svg_h = _parse_svg_dimensions(svg)
+                exact_size = instagram_grid_raster_size(svg_w, args.png_scale)
+                raster_scale = exact_size[0] / svg_w
+                tile_h_css = _exact_raster_tile_height_css(svg_h, exact_size[1])
             rasterise_svg_to_png(
                 svg_path,
                 png_path,
-                scale=args.png_scale,
+                scale=raster_scale,
                 image_poll_timeout_ms=args.png_image_timeout_ms,
+                tile_height_css=tile_h_css,
+                exact_size=exact_size,
             )
             logger.info("Wrote %s", png_path)
-            if not args.no_png_preview:
+            if not args.no_png_preview and not grid_raster:
                 svg_w, svg_h = _parse_svg_dimensions(svg)
                 full_est_px = int(svg_w * args.png_scale) * int(svg_h * args.png_scale)
                 preview_max_w = _preview_png_max_width(
@@ -10507,6 +12556,25 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--instagram-3x3",
+        action="store_true",
+        help=(
+            "Portrait layout for a 3×3 Instagram profile-grid mosaic: exact 3240×4320 page "
+            "(nine 3:4 tiles; use --png-scale 2 for 6480×8640), taller tiers, narrow label gutter "
+            "and seams kept between tier bands. Split with `python -m rugby.instagram_grid`. "
+            "Men's / women's national pyramid only."
+        ),
+    )
+    parser.add_argument(
+        "--instagram-row-breaks",
+        metavar="A,B",
+        default=None,
+        help=(
+            "With --instagram-3x3: last tier of tile rows 1 and 2, e.g. 3,6 (tiers 1-3 / 4-6 / "
+            "7+) or 3,7 (tiers 1-3 / 4-7 / 8+). Default: 3 and the most balanced stem tier."
+        ),
+    )
+    parser.add_argument(
         "--no-interactive-on-warnings",
         action="store_true",
         help=(
@@ -10548,9 +12616,33 @@ def main() -> int:
             "column widths)."
         ),
     )
+    parser.add_argument(
+        "--instagram-grid",
+        action="store_true",
+        help=(
+            "Men's national pyramid only: re-proportion the canvas to exactly 9:8 for a 3 × 2 "
+            "Instagram profile-grid mosaic (3:4 tiles), with the y = H/2 seam on the tier "
+            f"{INSTAGRAM_GRID_SEAM_AFTER_TIER}/{INSTAGRAM_GRID_SEAM_AFTER_TIER + 1} boundary and "
+            "the header inside the top-middle tile. Requires --output (and --png-output with "
+            "--png); the PNG is forced to an exact 9:8 pixel size. Split it into posts with "
+            "`python -m rugby.instagram_grid --rows 2 --cols 3`. Not combinable with "
+            "--instagram-3x3."
+        ),
+    )
     args = parser.parse_args()
 
     season: str = args.season
+
+    if args.instagram_grid and args.instagram_3x3:
+        logger.error("--instagram-grid and --instagram-3x3 are mutually exclusive")
+        return 1
+    if args.instagram_grid:
+        if args.womens or args.merit is not None or args.pyramid_all_leagues_only:
+            logger.error("--instagram-grid supports the men's national pyramid only")
+            return 1
+        if args.output is None or (args.png and args.png_output is None):
+            logger.error("--instagram-grid requires --output (and --png-output with --png)")
+            return 1
 
     cw = int(args.crest_bg_workers)
     if cw < 1 or cw > 32:
@@ -10574,6 +12666,28 @@ def main() -> int:
     if args.womens and args.merit is not None:
         logger.error("--womens and --merit are mutually exclusive")
         return 1
+
+    if args.instagram_3x3 and (args.merit is not None or args.pyramid_all_leagues_only):
+        logger.error(
+            "--instagram-3x3 supports the national pyramid only (not --merit / all leagues)"
+        )
+        return 1
+    row_breaks: tuple[int, int] | None = None
+    if args.instagram_row_breaks is not None:
+        parts = args.instagram_row_breaks.split(",")
+        if (
+            not args.instagram_3x3
+            or len(parts) != 2
+            or not all(p.strip().isdigit() for p in parts)
+            or not (1 <= int(parts[0]) < PYRAMID_NUM_BANDS <= int(parts[1]))
+        ):
+            logger.error(
+                "--instagram-row-breaks needs --instagram-3x3 and A,B with 1 <= A < 6 <= B "
+                "(got %r)",
+                args.instagram_row_breaks,
+            )
+            return 1
+        row_breaks = (int(parts[0]), int(parts[1]))
 
     if args.pyramid_all_leagues_only:
         if args.womens or args.merit is not None:
@@ -10630,6 +12744,9 @@ def main() -> int:
         logger.info("Loaded %d women's pyramid leagues across tiers 1–6", len(leagues))
     else:
         logger.info("Loaded %d men's pyramid leagues across tiers 1–11", len(leagues))
+    if not leagues:
+        logger.warning("No %s pyramid leagues for %s; skipping render", gender, season)
+        return 0
 
     leagues_by_tier: dict[int, list[LeagueData]] = {}
     for lg in leagues:
@@ -10766,6 +12883,18 @@ def main() -> int:
         "transparent_white_crest_backgrounds": args.transparent_white_crest_backgrounds,
         "crest_transparency_workers": cw,
     }
+    if args.instagram_3x3:
+        render_kwargs["layout"] = (
+            INSTAGRAM_3X3_LAYOUT
+            if row_breaks is None
+            else replace(
+                INSTAGRAM_3X3_LAYOUT,
+                grid_first_row_tiers=row_breaks[0],
+                grid_second_row_last_tier=row_breaks[1],
+            )
+        )
+    if args.instagram_grid:
+        render_kwargs["instagram_grid"] = True
     use_labels_on_primary = (
         _uses_custom_pyramid_output_paths(args) and args.labels_under_valid_crests
     )

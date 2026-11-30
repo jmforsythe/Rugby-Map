@@ -358,7 +358,7 @@ class TestFixtureSorting:
         played: TeamFixtureEntry = {
             "season": "2026-2027",
             "league_name": "Test League",
-            "date": "2026-10-03",
+            "date": "2099-10-03",
             "time": "",
             "is_home": True,
             "opponent_id": 42,
@@ -369,7 +369,7 @@ class TestFixtureSorting:
         kickoff_later: TeamFixtureEntry = {
             "season": "2026-2027",
             "league_name": "Test League",
-            "date": "2026-10-03",
+            "date": "2099-10-03",
             "time": "15:00",
             "is_home": False,
             "opponent_id": 43,

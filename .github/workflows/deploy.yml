@@ -537,7 +537,7 @@ jobs:
       - name: Rugby — per-map share images
         env:
           SEASON: ${{ steps.current-season.outputs.season }}
-        run: python -m rugby.og_images --season="$SEASON" --cache-dir _og_image_cache --workers 5
+        run: python -m rugby.og_images --season="$SEASON" --cache-dir _og_image_cache --workers 4
 
       - name: Save map share image cache
         uses: actions/cache/save@v4

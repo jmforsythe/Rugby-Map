@@ -311,7 +311,8 @@ async def _capture_shot(browser, url: str, bounds: Bounds, shot: Shot, dest: Pat
         if box is None:
             raise RuntimeError(".folium-map has no bounding box")
         clip = clamp_clip_to_viewport(box["x"], box["y"], box["width"], box["height"], vw, vh)
-        png = await page.screenshot(clip=clip)
+        # All Leagues and national maps can be slow to paint; Playwright defaults to 30s.
+        png = await page.screenshot(clip=clip, timeout=120_000)
     finally:
         await ctx.close()
 

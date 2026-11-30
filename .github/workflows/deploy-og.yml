@@ -1,0 +1,172 @@
+# Second deploy: per-map OG captures + sitemap, after deploy.yml goes live.
+# Triggered automatically for the current season, or manually per season to backfill.
+name: Deploy map share images
+
+on:
+  workflow_run:
+    workflows: [Deploy Maps to GitHub Pages]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      season:
+        description: "Season to capture (YYYY-YYYY); blank = current RFU season"
+        required: false
+        type: string
+      deploy_run_id:
+        description: "Deploy Maps run ID for dist-pre-og; blank = latest successful on main"
+        required: false
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  og-images:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GA_TRACKING_ID: ${{ vars.GA_TRACKING_ID }}
+      CARTO_API_KEY: ${{ vars.CARTO_API_KEY }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: >-
+            ${{ github.event_name == 'workflow_run'
+              && github.event.workflow_run.head_sha
+              || github.ref }}
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Resolve season
+        id: season
+        env:
+          INPUT_SEASON: ${{ inputs.season }}
+        run: |
+          set -eo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_SEASON" ]; then
+            season="$INPUT_SEASON"
+          else
+            season="$(python -c 'from core.config import CURRENT_SEASON; print(CURRENT_SEASON)')"
+          fi
+          if ! printf '%s' "$season" | grep -Eq '^[0-9]{4}-[0-9]{4}$'; then
+            echo "Invalid season (expected YYYY-YYYY): $season"
+            exit 1
+          fi
+          echo "season=$season" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve dist-pre-og source run
+        id: deploy-run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_RUN: ${{ inputs.deploy_run_id }}
+        run: |
+          set -eo pipefail
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "run_id=${{ github.event.workflow_run.id }}" >> "$GITHUB_OUTPUT"
+          elif [ -n "$INPUT_RUN" ]; then
+            if ! printf '%s' "$INPUT_RUN" | grep -Eq '^[0-9]+$'; then
+              echo "Invalid deploy_run_id: $INPUT_RUN"
+              exit 1
+            fi
+            echo "run_id=$INPUT_RUN" >> "$GITHUB_OUTPUT"
+          else
+            run_id="$(gh run list --workflow=deploy.yml --branch=main --status=success --limit=1 --json databaseId --jq '.[0].databaseId')"
+            if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
+              echo "No successful Deploy Maps run found on main"
+              exit 1
+            fi
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download dist snapshot
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-pre-og
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.deploy-run.outputs.run_id }}
+          path: dist
+
+      - name: Cache Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-py3.12-${{ hashFiles('requirements.txt') }}
+
+      - name: Install Playwright for map share images
+        run: |
+          pip install "playwright>=1.40"
+          python -m playwright install chromium --with-deps
+
+      - name: Prepare OG image cache directory
+        run: mkdir -p _og_image_cache
+
+      - name: Restore map share image cache
+        uses: actions/cache/restore@v4
+        with:
+          path: _og_image_cache
+          key: map-og-images-${{ github.run_id }}
+          restore-keys: |
+            map-og-images-
+
+      - name: Rugby — per-map share images
+        env:
+          SEASON: ${{ steps.season.outputs.season }}
+        run: |
+          python -m rugby.og_images \
+            --season="$SEASON" \
+            --cache-dir _og_image_cache \
+            --materialize-cache \
+            --workers 3
+
+      - name: Save map share image cache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: _og_image_cache
+          key: map-og-images-${{ github.run_id }}
+
+      - name: Rugby — sitemap & robots.txt (per-map portraits)
+        run: python -m rugby.seo --production
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v4
+
+      - name: Upload Pages artifact (per-map share images)
+        uses: actions/upload-pages-artifact@v4
+        with:
+          name: github-pages-full
+          path: dist
+
+  deploy-full:
+    needs: og-images
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages (link previews)
+        id: deployment
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-full

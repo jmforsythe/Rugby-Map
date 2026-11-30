@@ -15,6 +15,7 @@ from rugby.og_images import (
     discover_map_pages,
     frame_bounds,
     map_image_alt,
+    materialize_cached_og_into_dist,
     prune_cache,
     restore_from_cache,
     save_to_cache,
@@ -120,6 +121,21 @@ def test_cache_round_trip_and_digest_changes_with_teams(tmp_path: Path) -> None:
 
     (map_dir / "search.json").write_text("[]", encoding="utf-8")
     assert content_digest(map_dir) != digest
+
+
+def test_materialize_cached_og_into_dist(tmp_path: Path) -> None:
+    dist, cache = tmp_path / "dist", tmp_path / "cache"
+    map_dir = _write_map(dist, "2026-2027/Counties_1", [{"n": "A", "lat": 51.0, "lng": -1.0}])
+    digest = content_digest(map_dir)
+    for shot in SHOTS:
+        (map_dir / shot.filename).write_bytes(b"jpeg")
+    save_to_cache(cache, dist, map_dir, digest)
+    for shot in SHOTS:
+        (map_dir / shot.filename).unlink()
+    assert materialize_cached_og_into_dist(dist, cache) == 1
+    assert all((map_dir / shot.filename).is_file() for shot in SHOTS)
+    head = (map_dir / "index.html").read_text(encoding="utf-8")
+    assert MAP_OG_IMAGE_FILE in head and OG_DEFAULT_IMAGE not in head.split("</head>")[0]
 
 
 def test_prune_cache_drops_maps_that_no_longer_exist(tmp_path: Path) -> None:

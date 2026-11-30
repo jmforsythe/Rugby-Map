@@ -515,6 +515,20 @@ jobs:
         run: |
           python -m rugby.seo --production
 
+      - name: Cache Playwright Chromium
+        if: env.PUBLISH_SOCIAL == 'true'
+        uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-py3.12-${{ hashFiles('requirements.txt') }}
+
+      - name: Install Playwright for weekly Instagram PNG export
+        if: env.PUBLISH_SOCIAL == 'true'
+        run: |
+          pip install "playwright>=1.40"
+          python -m playwright install chromium --with-deps
+
       # Keyed per run so new crests roll forward; restore-keys picks up the latest.
       - name: Cache fonts and crests for social render
         if: env.PUBLISH_SOCIAL == 'true'

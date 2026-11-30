@@ -261,31 +261,29 @@
     },
     {
       "date": "2026-11-28",
-      "time": "14:15",
+      "time": "",
       "home_team_id": 9863,
       "away_team_id": 6890,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1296506"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1296506",
+      "home_score": 62,
+      "away_score": 10
     },
     {
       "date": "2026-11-28",
-      "time": "14:15",
+      "time": "",
       "home_team_id": 8614,
       "away_team_id": 15006,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1296505"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1296505",
+      "status": "AWO"
     },
     {
       "date": "2026-11-28",
-      "time": "14:15",
+      "time": "",
       "home_team_id": 13012,
       "away_team_id": 15430,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1296504"
-    },
-    {
-      "date": "2026-11-28",
-      "time": "14:15",
-      "home_team_id": 13243,
-      "away_team_id": 25650,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1297326"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1296504",
+      "home_score": 5,
+      "away_score": 19
     },
     {
       "date": "2026-12-05",
@@ -356,6 +354,13 @@
       "home_team_id": 15006,
       "away_team_id": 15430,
       "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1296465"
+    },
+    {
+      "date": "2027-01-09",
+      "time": "14:15",
+      "home_team_id": 13243,
+      "away_team_id": 25650,
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1297326"
     },
     {
       "date": "2027-01-09",

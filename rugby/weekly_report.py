@@ -51,11 +51,13 @@ ALL_LEVEL_GROUPS = frozenset(_GROUP_ORDER)
 # (key, title) for the ranked lists, in display order. Across every team in a
 # week "most points conceded" mirrors "most points scored" (and biggest defeat
 # mirrors biggest win), so the league-wide lists are team score, winning margin,
-# match aggregate and points in defeat. WEEKLY_REPORT_SCRIPT ranks the same way.
+# match aggregate (highest and lowest) and points in defeat. WEEKLY_REPORT_SCRIPT
+# ranks the same way.
 WEEKLY_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("team_score", "Highest team score"),
     ("winning_margin", "Largest winning margin"),
     ("aggregate", "Most total points in a match"),
+    ("lowest_aggregate", "Fewest total points in a match"),
     ("points_in_defeat", "Most points in defeat"),
 )
 
@@ -343,11 +345,13 @@ def rank_week(results: list[ScoredFixture], top: int = 10) -> dict[str, list[Ran
     """Top ``top`` results per ``WEEKLY_CATEGORIES`` key.
 
     Ties: team score -> bigger margin; winning margin -> higher winning score;
-    aggregate -> closer match; points in defeat -> closer match; then earliest date.
+    aggregate (highest or lowest) -> closer match; points in defeat -> closer match;
+    then earliest date.
     """
     team_scores: list[tuple[tuple[int, ...], RankedResult]] = []
     wins: list[tuple[tuple[int, ...], RankedResult]] = []
     aggregates: list[tuple[tuple[int, ...], RankedResult]] = []
+    lowest_aggregates: list[tuple[tuple[int, ...], RankedResult]] = []
     defeats: list[tuple[tuple[int, ...], RankedResult]] = []
     for fx in results:
         day = fx.date.toordinal()
@@ -357,6 +361,7 @@ def rank_week(results: list[ScoredFixture], top: int = 10) -> dict[str, list[Ran
         total = hs + aws
         margin = abs(hs - aws)
         aggregates.append(((-total, margin, day), RankedResult(fx, None, total)))
+        lowest_aggregates.append(((total, margin, day), RankedResult(fx, None, total)))
         if hs != aws:
             winner, loser = ("home", "away") if hs > aws else ("away", "home")
             for sort_key, ranked in _winning_margin_candidates(fx):
@@ -374,6 +379,7 @@ def rank_week(results: list[ScoredFixture], top: int = 10) -> dict[str, list[Ran
         "team_score": best(team_scores),
         "winning_margin": best(wins),
         "aggregate": best(aggregates),
+        "lowest_aggregate": best(lowest_aggregates),
         "points_in_defeat": best(defeats),
     }
 
@@ -826,9 +832,13 @@ WEEKLY_REPORT_SCRIPT = """    <script>
                 });
                 teamScores.sort(byValueThen(function (a, b) { return b.margin - a.margin; }));
                 wins.sort(byValueThen(function (a, b) { return b.winner - a.winner; }));
-                aggregates.sort(byValueThen(function (a, b) {
+                var closerMatch = function (a, b) {
                     return Math.abs(a.m.hs - a.m.as) - Math.abs(b.m.hs - b.m.as);
-                }));
+                };
+                var lowestAggregates = aggregates.slice().sort(function (a, b) {
+                    return (a.value - b.value) || closerMatch(a, b) || (a.m.day - b.m.day);
+                });
+                aggregates.sort(byValueThen(closerMatch));
                 defeats.sort(byValueThen(function (a, b) { return a.margin - b.margin; }));
 
                 gridEl.textContent = '';
@@ -837,6 +847,8 @@ WEEKLY_REPORT_SCRIPT = """    <script>
                 gridEl.appendChild(renderCard(data, sat, 'Largest winning margin', wins,
                     function (v) { return '+' + v; }));
                 gridEl.appendChild(renderCard(data, sat, 'Most total points in a match', aggregates, plain));
+                gridEl.appendChild(renderCard(data, sat, 'Fewest total points in a match',
+                    lowestAggregates, plain));
                 gridEl.appendChild(renderCard(data, sat, 'Most points in defeat',
                     defeats.filter(function (e) { return e.value > 0; }), plain));
             }

@@ -1,14 +1,16 @@
-"""Publish the weekly report carousel to Instagram via the Graph API.
+"""Publish the weekly report albums (men's, women's, merit) to Instagram via the Graph API.
 
-Reads the week's ``post.json`` (caption + JPEG URLs) from the live site, where
-``deploy.yml`` renders it with ``publish_social=true``, then:
+Reads the week's ``post.json`` (one caption + JPEG URLs per album) from the live
+site, where ``deploy.yml`` renders it with ``publish_social=true``, then:
 
 1. checks enough of the week's results are in (rankings settle at ~97-99%;
    ``--check-only`` stops here and sets step outputs for social-weekly.yml);
 2. checks every slide is publicly fetchable (Meta cURLs the URLs itself);
 3. checks the token belongs to ``IG_USER_ID``;
-4. skips if the week is already on the account (its stats link is in a caption);
-5. creates one container per slide, a carousel container, waits for it, publishes.
+4. skips albums already on the account (a recent caption has the week's stats
+   link and the album's heading line), so a re-run finishes a partial week;
+5. for each remaining album, last first so the first album ends up top-left of
+   the profile grid: one container per slide, a carousel container, publish.
 
 ``--dry-run`` stops after step 4. Uses Instagram API with Instagram Login
 (``graph.instagram.com``); reads ``IG_ACCESS_TOKEN`` and ``IG_USER_ID`` from the
@@ -43,7 +45,10 @@ logger = logging.getLogger(__name__)
 GRAPH_HOST = "https://graph.instagram.com"
 GRAPH_VERSION = "v25.0"
 MIN_COMPLETENESS = 0.95
+MIN_CAROUSEL_ITEMS = 2
 MAX_CAROUSEL_ITEMS = 10
+# One profile-grid row per week; fewer means a group had no results.
+EXPECTED_ALBUMS = 3
 HTTP_TIMEOUT = 30
 # Pages can take a minute or two to serve a fresh deploy.
 ASSET_RETRIES = 10
@@ -65,10 +70,22 @@ class PublishError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
-class WeeklyPost:
-    week: str
+class AlbumPost:
+    key: str
     caption: str
     assets: list[str]
+
+    @property
+    def heading(self) -> str:
+        """Caption's first line: unique per album and week."""
+        return self.caption.split("\n", 1)[0]
+
+
+@dataclass(frozen=True, slots=True)
+class WeeklyPost:
+    week: str
+    # Profile-grid order, left to right.
+    albums: list[AlbumPost]
 
 
 def _summary(line: str) -> None:
@@ -116,12 +133,29 @@ def fetch_post(
     data = resp.json()
     if data.get("week") != week:
         raise PublishError(f"{url} is for week {data.get('week')!r}, not {week}")
-    assets = data.get("assets") or []
-    if not assets or len(assets) > MAX_CAROUSEL_ITEMS:
-        raise PublishError(f"Expected 1-{MAX_CAROUSEL_ITEMS} assets, got {len(assets)}")
-    if not all(isinstance(a, str) and a.startswith(f"{BASE_URL}/social/") for a in assets):
-        raise PublishError("Asset URLs must be under the site's /social/ path")
-    return WeeklyPost(week=week, caption=data["caption"], assets=assets)
+    raw_albums = data.get("albums") or []
+    if not raw_albums:
+        raise PublishError(f"{url} has no albums")
+    albums: list[AlbumPost] = []
+    for raw in raw_albums:
+        key = raw.get("key")
+        caption = raw.get("caption")
+        assets = raw.get("assets") or []
+        if not isinstance(key, str) or not isinstance(caption, str) or not caption.strip():
+            raise PublishError(f"Album {key!r} needs a key and a caption")
+        if not MIN_CAROUSEL_ITEMS <= len(assets) <= MAX_CAROUSEL_ITEMS:
+            raise PublishError(
+                f"Album {key!r}: expected {MIN_CAROUSEL_ITEMS}-{MAX_CAROUSEL_ITEMS} assets, "
+                f"got {len(assets)}"
+            )
+        if not all(isinstance(a, str) and a.startswith(f"{BASE_URL}/social/") for a in assets):
+            raise PublishError("Asset URLs must be under the site's /social/ path")
+        albums.append(AlbumPost(key=key, caption=caption, assets=assets))
+    if len({a.key for a in albums}) != len(albums):
+        raise PublishError(f"{url} has duplicate album keys")
+    if len({a.heading for a in albums}) != len(albums):
+        raise PublishError(f"{url} has albums with the same caption heading")
+    return WeeklyPost(week=week, albums=albums)
 
 
 def check_assets(
@@ -280,16 +314,23 @@ def publish_week(
     min_completeness: float = MIN_COMPLETENESS,
     fixture_data_dir: Path | None = None,
     asset_retries: int = ASSET_RETRIES,
-) -> str | None:
-    """Run the checks and (unless ``dry_run``) publish; returns the permalink if posted."""
+) -> list[str]:
+    """Run the checks and (unless ``dry_run``) publish; returns the new posts' permalinks."""
     if not check_completeness(
         week, force=force, min_completeness=min_completeness, fixture_data_dir=fixture_data_dir
     ):
-        return None
+        return []
 
     post = fetch_post(week, session)
-    check_assets(post.assets, session, retries=asset_retries)
-    _summary(f"- {len(post.assets)} slides live on {BASE_URL}")
+    assets = [url for album in post.albums for url in album.assets]
+    check_assets(assets, session, retries=asset_retries)
+    _summary(f"- {len(post.albums)} albums ({len(assets)} slides) live on {BASE_URL}")
+    if len(post.albums) != EXPECTED_ALBUMS:
+        print(
+            f"::warning title=Profile grid row incomplete::Week {week} has "
+            f"{len(post.albums)} albums, not {EXPECTED_ALBUMS}",
+            flush=True,
+        )
 
     me = client.me()
     # /me returns both an app-scoped ``id`` and the professional account ``user_id``;
@@ -299,23 +340,33 @@ def publish_week(
     _summary(f"- Token OK for @{me.get('username')} ({me.get('account_type')})")
 
     marker = stats_link_marker(week)
-    if any(marker in caption for caption in client.recent_captions()):
-        _summary(f"- **Skipped:** week {week} is already posted")
-        return None
+    captions = [c for c in client.recent_captions() if marker in c]
+    pending: list[AlbumPost] = []
+    for album in post.albums:
+        if any(album.heading in caption for caption in captions):
+            _summary(f"- **Skipped:** {album.key} album for week {week} is already posted")
+        else:
+            pending.append(album)
+    if not pending:
+        return []
 
     if dry_run:
-        _summary("- Dry run: all checks passed, nothing published")
-        return None
+        _summary(f"- Dry run: all checks passed, would publish {', '.join(a.key for a in pending)}")
+        return []
 
-    children = [client.create_image_container(url) for url in post.assets]
-    for child in children:
-        client.wait_until_finished(child)
-    carousel = client.create_carousel(children, post.caption)
-    client.wait_until_finished(carousel)
-    media_id = client.publish(carousel)
-    link = client.permalink(media_id)
-    _summary(f"- **Published:** {link or media_id}")
-    return link or media_id
+    # The newest post is top-left of the profile grid: publish right to left.
+    links: list[str] = []
+    for album in reversed(pending):
+        children = [client.create_image_container(url) for url in album.assets]
+        for child in children:
+            client.wait_until_finished(child)
+        carousel = client.create_carousel(children, album.caption)
+        client.wait_until_finished(carousel)
+        media_id = client.publish(carousel)
+        link = client.permalink(media_id) or media_id
+        _summary(f"- **Published {album.key}:** {link}")
+        links.append(link)
+    return links
 
 
 def _require_env(name: str) -> str:
@@ -326,7 +377,7 @@ def _require_env(name: str) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Publish the weekly report carousel to Instagram")
+    parser = argparse.ArgumentParser(description="Publish the weekly report albums to Instagram")
     parser.add_argument(
         "--week",
         type=date.fromisoformat,

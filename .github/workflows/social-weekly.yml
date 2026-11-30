@@ -1,9 +1,9 @@
 name: Publish weekly report to Instagram
 
-# Posts the weekly report carousel that deploy.yml (publish_social=true) hosts
-# under /social/weekly/<saturday>/. Dispatched by deploy.yml after the Monday
-# fixtures refresh, or run by hand. Re-runs are safe: a week whose stats link
-# is already in a recent caption is skipped.
+# Posts the weekly report albums (men's, women's, merit: one profile-grid row)
+# that deploy.yml (publish_social=true) hosts under /social/weekly/<saturday>/.
+# Dispatched by deploy.yml after the Monday fixtures refresh, or run by hand.
+# Re-runs are safe: albums already in a recent caption are skipped.
 on:
   workflow_dispatch:
     inputs:
@@ -91,7 +91,7 @@ jobs:
         run: pip install -r requirements.txt
 
       # --force: the check job has already applied (or been told to skip) the threshold.
-      - name: Publish carousel
+      - name: Publish albums
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}

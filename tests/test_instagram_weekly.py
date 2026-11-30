@@ -16,18 +16,21 @@ from rugby.analysis.instagram_leaderboard import (
     render_leaderboard_svg,
 )
 from rugby.analysis.instagram_weekly import (
+    ALBUM_CATEGORIES,
+    ALBUMS,
     CAPTION_HASHTAGS,
-    CAROUSEL_CATEGORIES,
     FORMATS,
     Slide,
     TeamInfo,
-    WeeklyCarouselData,
+    WeeklyAlbum,
+    WeeklyAlbumsData,
+    _album_slides,
     _entry,
     _level_row_label,
     build_caption,
     most_recent_saturday,
     publish_weekly_instagram,
-    rank_carousel,
+    rank_album,
     rank_score_per_level,
 )
 from rugby.seo import BASE_URL
@@ -87,35 +90,63 @@ class TestRankWeek:
         results = [_fx(26, 1, 2, n, 0) for n in range(1, 20)]
         assert len(rank_week(results, top=5)["aggregate"]) == 5
 
+    def test_lowest_aggregate_includes_scoreless_draw(self):
+        results = [_fx(27, 1, 2, 12, 0), _fx(26, 3, 1, 6, 6), _fx(26, 2, 3, 0, 0)]
+        lowest = rank_week(results)["lowest_aggregate"]
+        assert [r.value for r in lowest] == [0, 12, 12]
+        assert lowest[0].side is None
+        # Equal totals: the closer match first.
+        assert (lowest[1].fixture.home_score, lowest[1].fixture.away_score) == (6, 6)
 
-class TestRankCarousel:
+
+class TestRankAlbum:
     def test_categories_in_slide_order(self):
-        assert [key for key, _ in CAROUSEL_CATEGORIES] == [
-            "mens_score",
-            "womens_score",
-            "merit_score",
+        assert [key for key, _ in ALBUM_CATEGORIES] == [
+            "team_score",
             "points_in_defeat",
             "aggregate",
+            "lowest_aggregate",
         ]
 
-    def test_team_scores_split_by_level_group(self):
+    def test_albums_are_men_women_merit(self):
+        assert [a.group for a in ALBUMS] == ["mens", "womens", "merit"]
+        assert len({a.title for a in ALBUMS}) == 3
+
+    def test_ranks_only_the_given_fixtures(self):
+        ranked = rank_album([_fx(26, 1, 2, 90, 0, level=_LEVEL_MENS), _fx(26, 2, 3, 3, 0)])
+        assert set(ranked) == {key for key, _ in ALBUM_CATEGORIES}
+        assert [r.value for r in ranked["team_score"]][:2] == [90, 3]
+        assert [r.value for r in ranked["lowest_aggregate"]] == [3, 90]
+
+
+class TestAlbumSlides:
+    def test_cover_per_level_then_top_10s(self):
         results = [
-            _fx(26, 1, 2, 90, 0, level=_LEVEL_MENS),
-            _fx(26, 2, 3, 70, 5, level=_LEVEL_WOMENS),
-            _fx(26, 3, 1, 50, 45, level=_LEVEL_MERIT),
+            _fx(26, 1, 2, 30, 10, level=_LEVEL_MENS),
+            _fx(26, 2, 3, 0, 0, level=_LEVEL),
         ]
-        ranked = rank_carousel(results)
-        assert [r.value for r in ranked["mens_score"]] == [90, 0]
-        assert [r.value for r in ranked["womens_score"]] == [70, 5]
-        assert [r.value for r in ranked["merit_score"]] == [50, 45]
-        # Losing and combined scores stay league-wide.
-        assert ranked["points_in_defeat"][0].value == 45
-        assert ranked["aggregate"][0].value == 95
+        slides = _album_slides(ALBUMS[0], date(2026, 9, 26), results, rank_album(results), TEAMS)
+        assert [s.stem for s in slides] == [
+            "00_cover",
+            "01_by_level",
+            "02_team_score",
+            "03_points_in_defeat",
+            "04_aggregate",
+            "05_lowest_aggregate",
+        ]
+        cover = slides[0]
+        assert cover.title == "Men's rugby round-up"
+        assert [e.category_label for e in cover.entries] == [t for _, t in ALBUM_CATEGORIES]
+        assert cover.entries[-1].detail == "0–0"
+        assert slides[1].title == "Highest men's score at each level"
+        assert slides[2].subtitle == "Weekend of Sat 26 Sep 2026 · Men's pyramid"
 
-    def test_group_without_results_is_empty(self):
-        ranked = rank_carousel([_fx(26, 1, 2, 30, 10, level=_LEVEL_MENS)])
-        assert ranked["womens_score"] == []
-        assert ranked["merit_score"] == []
+    def test_category_without_results_has_no_slide(self):
+        # A single drawn match has no loser, so no losing-score slide.
+        results = [_fx(26, 1, 2, 10, 10, level=_LEVEL_WOMENS)]
+        slides = _album_slides(ALBUMS[1], date(2026, 9, 26), results, rank_album(results), TEAMS)
+        assert "03_points_in_defeat" not in [s.stem for s in slides]
+        assert len(slides[0].entries) == 3
 
 
 class TestScorePerLevel:
@@ -155,15 +186,16 @@ class TestPublishWeeklyInstagram:
         dist_social = tmp_path / "dist" / "social" / "weekly"
         monkeypatch.setattr("rugby.analysis.instagram_weekly.DIST_DIR", tmp_path / "dist")
 
-        def _fake_load(_saturday, *, levels="default", top=10):
-            return WeeklyCarouselData(
+        def _fake_load(_saturday, *, top=10):
+            slides = [
+                Slide("00_cover", "Title", "Sub", [], headline="26 SEP 2026"),
+                Slide("01_by_level", "Title", "Sub", []),
+            ]
+            return WeeklyAlbumsData(
                 saturday=date(2026, 9, 26),
-                results=[],
-                ranked={key: [] for key, _ in CAROUSEL_CATEGORIES},
                 teams={},
-                level_label="Test",
                 data_as_of=None,
-                slides=[Slide("00_cover", "Title", "Sub", [], headline="26 SEP 2026")],
+                albums=[WeeklyAlbum(spec, [], {}, slides) for spec in ALBUMS],
             )
 
         def _fake_write(*_args, **_kwargs):
@@ -171,20 +203,23 @@ class TestPublishWeeklyInstagram:
             png.write_bytes(b"png")
             return [png]
 
-        monkeypatch.setattr(
-            "rugby.analysis.instagram_weekly._load_weekly_carousel_data", _fake_load
-        )
+        monkeypatch.setattr("rugby.analysis.instagram_weekly._load_weekly_albums", _fake_load)
         monkeypatch.setattr("rugby.analysis.instagram_weekly.write_leaderboard", _fake_write)
         monkeypatch.setattr(
-            "rugby.analysis.instagram_weekly.build_caption", lambda *a, **k: "caption"
+            "rugby.analysis.instagram_weekly.build_caption",
+            lambda _sat, album, *a, **k: f"caption {album.group}",
         )
         monkeypatch.setattr("rugby.analysis.instagram_weekly._png_to_jpeg", lambda *_a, **_k: None)
 
         post_path = publish_weekly_instagram(date(2026, 9, 26), dist_social)
         post = json.loads(post_path.read_text(encoding="utf-8"))
         assert post["week"] == "2026-09-26"
-        assert post["caption"] == "caption"
-        assert post["assets"] == [f"{BASE_URL}/social/weekly/2026-09-26/instagram/00_cover.jpg"]
+        assert [a["key"] for a in post["albums"]] == ["mens", "womens", "merit"]
+        assert post["albums"][1]["caption"] == "caption womens"
+        assert post["albums"][2]["assets"] == [
+            f"{BASE_URL}/social/weekly/2026-09-26/instagram/merit/00_cover.jpg",
+            f"{BASE_URL}/social/weekly/2026-09-26/instagram/merit/01_by_level.jpg",
+        ]
         assert not (
             tmp_path / "dist" / "social" / "weekly" / "2026-09-26" / "00_cover.svg"
         ).exists()
@@ -269,19 +304,28 @@ class TestCarouselText:
         entry = _entry("team_score", rank_week([fx])["team_score"][0], TEAMS)
         assert entry.detail == "30–0 v Beta · Counties 4 Somerset North"
 
-    def test_caption_summarises_week(self):
+    def test_caption_summarises_album(self):
         results = [_fx(26, 1, 2, 10, 60), _fx(26, 3, 1, 45, 40)]
-        caption = build_caption(
-            date(2026, 9, 26), results, rank_carousel(results), TEAMS, "Men's + women's pyramid"
+        caption = build_caption(date(2026, 9, 26), ALBUMS[0], results, rank_album(results), TEAMS)
+        assert caption.startswith("Men's rugby round-up — weekend of Sat 26 Sep 2026\n")
+        assert "2 results and 155 points (men's pyramid)." in caption
+        # 10-60 is both the highest score and the lowest combined score: one merged line.
+        assert (
+            "· Highest score & lowest combined score: Alpha 10–60 Beta (Counties 1 Test)" in caption
         )
-        assert caption.startswith("Weekly rugby round-up — weekend of Sat 26 Sep 2026")
-        assert "2 results and 155 points" in caption
-        assert "· Highest men's score: Alpha 10–60 Beta (Counties 1 Test)" in caption
-        # The 45-40 tops both losing and combined score, so it gets one merged line.
         assert (
             "· Highest losing score & highest combined score: Gamma 45–40 Alpha (Counties 1 Test)"
             in caption
         )
         assert caption.count("Gamma 45–40 Alpha") == 1
+        assert "best score at every level" in caption
         assert "/stats/?week=2026-09-26" in caption
-        assert caption.endswith(CAPTION_HASHTAGS)
+        assert caption.endswith(f"{CAPTION_HASHTAGS} #mensrugby")
+
+    def test_album_captions_have_distinct_headings(self):
+        results = [_fx(26, 1, 2, 10, 60)]
+        headings = {
+            build_caption(date(2026, 9, 26), a, results, rank_album(results), TEAMS).split("\n")[0]
+            for a in ALBUMS
+        }
+        assert len(headings) == 3

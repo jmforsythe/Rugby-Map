@@ -238,16 +238,21 @@ def rfu_league_lookup_key(url: str, league_name: str) -> tuple[str, str]:
     return (rfu_league_url_key(url)[0], league_name)
 
 
-def load_meta_league_urls_by_name(season: str) -> dict[str, str]:
-    """Map league display name to normalized URL from ``_meta_leagues_cache.json``."""
+def load_meta_league_urls_by_key(season: str) -> dict[tuple[str, str], str]:
+    """Map ``(competition, league_name)`` to normalized URL from ``_meta_leagues_cache.json``.
+
+    Keyed by competition too: merit names like "Division 2" exist in several
+    competitions (Essex, Middlesex, ...).
+    """
     cache = load_meta_cache(season)
     if not cache:
         return {}
-    by_name: dict[str, str] = {}
+    by_key: dict[tuple[str, str], str] = {}
     for leagues in cache.values():
         for league in leagues:
-            by_name[league["name"]] = normalize_rfu_league_url(league["url"], season)
-    return by_name
+            url = normalize_rfu_league_url(league["url"], season)
+            by_key[rfu_league_lookup_key(url, league["name"])] = url
+    return by_key
 
 
 def fetch_live_leagues(season: str) -> list[LeagueInfo]:
@@ -373,6 +378,69 @@ def scrape_teams_from_league(
         )
     print(f"  Found {len(teams)} teams in {league_name}")
     return teams
+
+
+_TEAM_ID_RE = re.compile(r"[?&]team=(\d+)")
+
+
+def _team_key_id(team: Team) -> str | None:
+    match = _TEAM_ID_RE.search(team.get("url") or "")
+    return match.group(1) if match else None
+
+
+def _is_alphabetical(teams: list[Team]) -> bool:
+    names = [t["name"].casefold() for t in teams]
+    return names == sorted(names)
+
+
+def _same_query(url_a: str | None, url_b: str | None) -> bool:
+    """Same RFU URL up to query-parameter order and fragment."""
+
+    def query(url: str | None) -> dict[str, list[str]]:
+        return urllib.parse.parse_qs(urllib.parse.urlparse(url or "").query)
+
+    return query(url_a) == query(url_b)
+
+
+def merge_team_order(existing: list[Team], scraped: list[Team]) -> list[Team]:
+    """Scraped teams in ``existing``'s order, so a mid-season rescrape doesn't reorder a file.
+
+    RFU tables list teams in standings order, which changes week to week, while files
+    scraped pre-season are alphabetical. Teams are matched by RFU team id, then by name
+    (the RFU sometimes re-issues a team's id). A matched team keeps its existing name —
+    a mid-season RFU rename (e.g. "Harrogate II" -> "Harrogate Georgians") can lose the
+    team its ``club_names.json`` mapping and so its map location — and only takes the
+    scraped url/crest when they really changed. Teams no longer listed are dropped; new
+    ones are appended, or slotted in alphabetically when ``existing`` was alphabetical.
+    """
+    by_id = {tid: t for t in scraped if (tid := _team_key_id(t))}
+    by_name = {t["name"].casefold(): t for t in scraped}
+    merged: list[Team] = []
+    used: set[int] = set()
+    for old in existing:
+        tid = _team_key_id(old)
+        new = by_id.get(tid) if tid else None
+        reissued_id = new is None
+        if new is None:
+            new = by_name.get(old["name"].casefold())
+        if new is None or id(new) in used:
+            continue
+        used.add(id(new))
+        if new["name"] != old["name"]:
+            print(f"  RFU now lists {old['name']!r} as {new['name']!r}; keeping the existing name")
+        kept: Team = dict(old)  # type: ignore[assignment]
+        if not _same_query(old.get("url"), new.get("url")):
+            kept["url"] = new["url"]
+        # Crests are served per team id, and a re-issued id usually has none yet (403).
+        if not reissued_id and new.get("image_url") != old.get("image_url"):
+            kept["image_url"] = new.get("image_url")
+        merged.append(kept)
+    added = [t for t in scraped if id(t) not in used]
+    if not added:
+        return merged
+    if _is_alphabetical(existing):
+        return sorted(merged + added, key=lambda t: t["name"].casefold())
+    return merged + added
 
 
 def scrape_leagues_from_page(page_url: str) -> list[LeagueInfo]:
@@ -756,6 +824,15 @@ def _scrape_league_list(
                 skipped.append(league)
                 continue
 
+            if season == CURRENT_SEASON and output_path.exists():
+                try:
+                    with open(output_path, encoding="utf-8") as f:
+                        existing_teams = json.load(f).get("teams") or []
+                except (json.JSONDecodeError, OSError):
+                    existing_teams = []
+                if existing_teams:
+                    teams = merge_team_order(existing_teams, teams)
+
             league_data: League = {
                 "league_name": league_name,
                 "league_url": league_url,
@@ -842,7 +919,7 @@ def main() -> None:
 
     print(f'\nComplete! League data saved to "{base_dir}" directory')
     for skipped in skipped_leagues:
-        print(f"Skipped league {skipped["name"]}: {skipped["url"]}")
+        print(f"Skipped league {skipped['name']}: {skipped['url']}")
 
     fixture_only_path = base_dir / "_fixture_only_leagues.json"
     if fixture_only_leagues:

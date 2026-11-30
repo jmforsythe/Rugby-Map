@@ -306,7 +306,7 @@ async def _capture_shot(browser, url: str, bounds: Bounds, shot: Shot, dest: Pat
             raise RuntimeError("no Leaflet map on page")
         await page.wait_for_timeout(500)
         await page.wait_for_function(TILES_READY_JS, timeout=90_000)
-        await page.wait_for_timeout(3000)
+        await page.wait_for_timeout(2000)
         box = await page.locator(".folium-map").first.bounding_box()
         if box is None:
             raise RuntimeError(".folium-map has no bounding box")
@@ -321,7 +321,14 @@ async def _capture_shot(browser, url: str, bounds: Bounds, shot: Shot, dest: Pat
         )
 
 
-async def _capture_all(jobs: list[tuple[Path, str, Bounds]], workers: int) -> set[Path]:
+async def _capture_all(
+    jobs: list[tuple[Path, str, Bounds]],
+    workers: int,
+    *,
+    cache_dir: Path | None = None,
+    dist_dir: Path | None = None,
+    digests: dict[Path, str] | None = None,
+) -> set[Path]:
     """Capture every shot for each ``(map_dir, url, bounds)``; returns the dirs that failed."""
     pw_async = importlib.import_module("playwright.async_api")
     failed: set[Path] = set()
@@ -340,6 +347,9 @@ async def _capture_all(jobs: list[tuple[Path, str, Bounds]], workers: int) -> se
                     failed.add(map_dir)
                     for shot in SHOTS:
                         (map_dir / shot.filename).unlink(missing_ok=True)
+                    return
+                if cache_dir is not None and dist_dir is not None and digests is not None:
+                    save_to_cache(cache_dir, dist_dir, map_dir, digests[map_dir])
 
         await asyncio.gather(*(run(*job) for job in jobs))
         await browser.close()
@@ -389,7 +399,19 @@ def generate_og_images(
 
         cached = len(ready)
         logger.info("%d restored from cache, %d to capture", cached, len(jobs))
-        failed = asyncio.run(_capture_all(jobs, workers)) if jobs else set()
+        failed = (
+            asyncio.run(
+                _capture_all(
+                    jobs,
+                    workers,
+                    cache_dir=cache_dir,
+                    dist_dir=dist_dir,
+                    digests=digests,
+                )
+            )
+            if jobs
+            else set()
+        )
     finally:
         server.shutdown()
 

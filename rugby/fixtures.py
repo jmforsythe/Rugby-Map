@@ -36,7 +36,8 @@ from rugby import DATA_DIR
 from rugby.scrape import (
     _competition_prefix,
     clean_filename,
-    load_meta_league_urls_by_name,
+    load_meta_league_urls_by_key,
+    rfu_league_lookup_key,
     rfu_league_url_key,
 )
 
@@ -678,7 +679,7 @@ def _discover_leagues(season: str) -> list[tuple[str, str, Path, bool]]:
         return []
 
     leagues: list[tuple[str, str, Path]] = []
-    meta_urls = load_meta_league_urls_by_name(season)
+    meta_urls = load_meta_league_urls_by_key(season)
     for json_file in sorted(league_dir.rglob("*.json")):
         if json_file.name.startswith("_"):
             continue
@@ -699,7 +700,7 @@ def _discover_leagues(season: str) -> list[tuple[str, str, Path, bool]]:
             )
             continue
 
-        meta_url = meta_urls.get(league_name)
+        meta_url = meta_urls.get(rfu_league_lookup_key(league_url, league_name))
         used_meta_override = False
         if meta_url and rfu_league_url_key(meta_url) != rfu_league_url_key(league_url):
             logger.info(

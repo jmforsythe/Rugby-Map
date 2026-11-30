@@ -93,6 +93,40 @@ def test_discover_leagues_prefers_meta_cache_when_division_differs(tmp_path: Pat
     assert rfu_league_url_key(league_url) == ("104", "79185", "2026-2027")
 
 
+def test_discover_leagues_ignores_same_named_league_in_another_competition(
+    tmp_path: Path, monkeypatch
+) -> None:
+    season = "2026-2027"
+    base = "https://www.englandrugby.com/fixtures-and-results/search-results"
+    essex_url = f"{base}?competition=1694&season={season}&division=77125#tables"
+    middlesex_url = f"{base}?competition=1596&season={season}&division=77122#tables"
+    league_dir = tmp_path / "league_data" / season / "merit" / "Essex"
+    league_dir.mkdir(parents=True)
+    (league_dir / "Division_2.json").write_text(
+        json.dumps({"league_name": "Division 2", "league_url": essex_url, "teams": []}),
+        encoding="utf-8",
+    )
+    (tmp_path / "league_data" / season / "_meta_leagues_cache.json").write_text(
+        json.dumps(
+            {
+                "essex": [{"name": "Division 2", "url": essex_url, "parent_url": "essex"}],
+                "middlesex": [
+                    {"name": "Division 2", "url": middlesex_url, "parent_url": "middlesex"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    import rugby.fixtures as fixtures_mod
+    import rugby.scrape as scrape_mod
+
+    monkeypatch.setattr(fixtures_mod, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(scrape_mod, "DATA_DIR", tmp_path)
+    [(_, league_url, _, used_meta)] = _discover_leagues(season)
+    assert used_meta is False
+    assert rfu_league_url_key(league_url) == ("1694", "77125", season)
+
+
 def test_scrape_league_list_keeps_one_file_per_division(tmp_path: Path, monkeypatch) -> None:
     import rugby.scrape as scrape
 

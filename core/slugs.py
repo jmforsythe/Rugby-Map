@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 
@@ -63,6 +64,7 @@ def slugify_content(name: str) -> str:
     return s.strip("_")
 
 
+@functools.lru_cache(maxsize=65536)
 def normalize_filename_stem(stem: str) -> str:
     """Apply :func:`slugify_content` punctuation rules to an existing PascalSnake stem."""
     s = unicodedata.normalize("NFKC", stem)

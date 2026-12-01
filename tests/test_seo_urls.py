@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 from core.config import get_config
+from rugby import team_pages
 from rugby.maps import _render_popup_html
 from rugby.redirects import (
     _redirect_target_url,
@@ -25,6 +29,15 @@ from rugby.seo import (
     season_scrape_dates,
 )
 from rugby.team_pages import discover_team_rename_redirects, team_info_page_filename
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _load_teams_data_once() -> Iterator[None]:
+    """Every season's team data takes seconds to load and the redirect code only reads it."""
+    data = team_pages.collect_all_teams_data()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(team_pages, "collect_all_teams_data", lambda: data)
+        yield
 
 
 def test_encode_url_path_keeps_apostrophe_in_team_paths() -> None:

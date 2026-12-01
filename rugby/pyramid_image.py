@@ -1293,6 +1293,13 @@ def _normalize_league_title_apostrophe(s: str) -> str:
     return s.replace("\u2019", "'").replace("\u2018", "'")
 
 
+_LEAGUE_TITLE_SPONSOR_PHRASE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(r"(?i)\b" + r"\s+".join(re.escape(w) for w in phrase.split()) + r"\b")
+    for phrase in LEAGUE_TITLE_SPONSOR_PHRASES
+    if phrase.split()
+)
+
+
 def _strip_league_title_sponsor_phrases_anywhere(title: str) -> str:
     """Remove :data:`~rugby.tiers.LEAGUE_TITLE_SPONSOR_PHRASES` wherever they appear as words."""
     normalized = _normalize_league_title_apostrophe(title.strip())
@@ -1301,12 +1308,8 @@ def _strip_league_title_sponsor_phrases_anywhere(title: str) -> str:
     out = normalized
     for _ in range(4):
         prev = out
-        for phrase in LEAGUE_TITLE_SPONSOR_PHRASES:
-            words = phrase.split()
-            if not words:
-                continue
-            core = r"\s+".join(re.escape(w) for w in words)
-            out = re.sub(rf"(?i)\b{core}\b", " ", out)
+        for pattern in _LEAGUE_TITLE_SPONSOR_PHRASE_PATTERNS:
+            out = pattern.sub(" ", out)
         out = " ".join(out.split())
         if out == prev:
             break
@@ -1334,6 +1337,7 @@ def _east_midlands_pyramid_league_title_normalize(league_name: str) -> str:
     return _normalize_league_title_apostrophe(" ".join(s.split()))
 
 
+@functools.lru_cache(maxsize=65536)
 def _strip_league_title_sponsors(league_name: str) -> str:
     """Strip known RFU sponsor slabs from league titles.
 

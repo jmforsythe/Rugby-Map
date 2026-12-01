@@ -1004,7 +1004,12 @@ def _league_title_sponsor_phrases_longest_first() -> tuple[str, ...]:
 
 LEAGUE_TITLE_SPONSOR_PHRASES = _league_title_sponsor_phrases_longest_first()
 
+_NORMALIZED_SPONSOR_PREFIXES = tuple(
+    normalize_filename_stem(s.rstrip("_")) for s in _SPONSOR_PREFIXES
+)
 
+
+@functools.lru_cache(maxsize=65536)
 def _strip_sponsor_prefix(filename: str) -> str:
     """Remove known sponsor prefixes from league filenames."""
     if "/" in filename:
@@ -1016,8 +1021,7 @@ def _strip_sponsor_prefix(filename: str) -> str:
     suffix = ".json" if base.endswith(".json") else ""
     stem = base[: -len(suffix)] if suffix else base
     norm_stem = normalize_filename_stem(stem)
-    for sponsor in _SPONSOR_PREFIXES:
-        norm_sponsor = normalize_filename_stem(sponsor.rstrip("_"))
+    for norm_sponsor in _NORMALIZED_SPONSOR_PREFIXES:
         token = f"{norm_sponsor}_"
         if norm_stem.startswith(token):
             norm_stem = norm_stem[len(token) :]

@@ -359,7 +359,7 @@ _instagram_seam_xs_cv: contextvars.ContextVar[tuple[float, ...]] = contextvars.C
 
 @contextlib.contextmanager
 def _instagram_seam_xs_scope(seam_xs: Sequence[float]) -> Iterator[None]:
-    """Vertical tile seams that crest rows should keep clear of (Instagram grid only)."""
+    """Vertical tile seams of the ``--instagram-grid`` canvas (see :func:`_tile_seams_x`)."""
     tok = _instagram_seam_xs_cv.set(tuple(float(x) for x in seam_xs))
     try:
         yield
@@ -367,18 +367,35 @@ def _instagram_seam_xs_scope(seam_xs: Sequence[float]) -> Iterator[None]:
         _instagram_seam_xs_cv.reset(tok)
 
 
+def _tile_seams_x() -> list[float]:
+    """Vertical Instagram tile seams (canvas x) for either mosaic preset; empty otherwise."""
+    return sorted(_instagram_seam_xs_cv.get()) or _grid_seams_x()
+
+
+def _centre_tile_span(left: float, right: float) -> tuple[float, float] | None:
+    """Inset span of the tile column under ``[left, right]``'s centre when the range crosses both
+    of that column's seams (single-league top tiers), so the whole layer sits in one tile."""
+    seams = _tile_seams_x()
+    mid = (left + right) / 2.0
+    lo = max((s for s in seams if s <= mid), default=None)
+    hi = min((s for s in seams if s > mid), default=None)
+    if lo is None or hi is None or not (left < lo and hi < right):
+        return None
+    return lo + SEAM_TILE_INSET_PX, hi - SEAM_TILE_INSET_PX
+
+
 def _seam_clear_column_shifts(
     tile_lefts: Sequence[float], tile_w: float, min_x: float, max_x: float
 ) -> list[float] | None:
-    """Per-tile x shifts moving crest groups apart so no active seam crosses a crest tile.
+    """Per-tile x shifts moving crest groups apart so no tile seam crosses a crest tile.
 
     Columns split into groups at each seam (by tile centre, or one tile either side); each group
     moves rigidly by the smallest offset that clears its neighbouring seams by
-    :data:`INSTAGRAM_GRID_SEAM_CREST_MARGIN_PX` while staying within ``[min_x, max_x]``. The split
-    with the least total displacement wins. Returns ``None`` when no split is feasible.
+    :data:`SEAM_CREST_MARGIN_PX` while staying within ``[min_x, max_x]``. The split with the
+    least total displacement wins. Returns ``None`` when no split is feasible.
     """
     n = len(tile_lefts)
-    seams = sorted(_instagram_seam_xs_cv.get())
+    seams = _tile_seams_x()
     if not seams or n == 0:
         return [0.0] * n
     centre_cuts = [sum(1 for x in tile_lefts if x + tile_w / 2 < s) for s in seams]
@@ -407,7 +424,7 @@ def _seam_group_shifts(
 ) -> list[float] | None:
     n = len(tile_lefts)
     shifts = [0.0] * n
-    m = INSTAGRAM_GRID_SEAM_CREST_MARGIN_PX
+    m = SEAM_CREST_MARGIN_PX
     bounds = [0, *cuts, n]
     for g in range(len(bounds) - 1):
         a, b = bounds[g], bounds[g + 1]
@@ -427,19 +444,19 @@ def _seam_group_shifts(
     return shifts
 
 
-def _ig_grid_seam_fit_logo_size(
+def _seam_fit_logo_size(
     n_slots: int, cols: int, logo_size: float, mid_x: float, min_x: float, max_x: float
 ) -> float:
     """Largest crest pitch (≤ ``logo_size``) whose rows can all be shifted clear of the seams.
 
-    Steps down by :data:`INSTAGRAM_GRID_SEAM_SHRINK_STEP` to :data:`INSTAGRAM_GRID_SEAM_SHRINK_MIN`;
-    keeps ``logo_size`` when no step works (the seam then crosses crests as in the base layout).
+    Steps down by :data:`SEAM_CREST_SHRINK_STEP` to :data:`SEAM_CREST_SHRINK_MIN`; keeps
+    ``logo_size`` when no step works (the caller then warns about the crests left on a seam).
     """
-    if not _instagram_seam_xs_cv.get() or n_slots <= 0 or logo_size <= 0:
+    if not _tile_seams_x() or n_slots <= 0 or logo_size <= 0:
         return logo_size
-    n_steps = int(round((1.0 - INSTAGRAM_GRID_SEAM_SHRINK_MIN) / INSTAGRAM_GRID_SEAM_SHRINK_STEP))
+    n_steps = int(round((1.0 - SEAM_CREST_SHRINK_MIN) / SEAM_CREST_SHRINK_STEP))
     for i in range(n_steps + 1):
-        ls = logo_size * (1.0 - i * INSTAGRAM_GRID_SEAM_SHRINK_STEP)
+        ls = logo_size * (1.0 - i * SEAM_CREST_SHRINK_STEP)
         pad = _crest_slot_pad_px(ls)
         grid_w = cols * ls
         x0 = max(min_x, min(mid_x - grid_w / 2, max_x - grid_w))
@@ -528,15 +545,6 @@ INSTAGRAM_GRID_WIDTH_STEP_PX = 540
 INSTAGRAM_GRID_SEAM_AFTER_TIER = 5
 # Header block keeps this clearance from the top-middle tile's vertical seams.
 INSTAGRAM_GRID_SEAM_CLEARANCE_PX = 100.0
-# Crest tiles keep this clearance from vertical seams when the league cell has slack.
-INSTAGRAM_GRID_SEAM_CREST_MARGIN_PX = 8.0
-# Crest pitch may shrink in these steps (down to this fraction) to create that slack.
-INSTAGRAM_GRID_SEAM_SHRINK_STEP = 0.02
-INSTAGRAM_GRID_SEAM_SHRINK_MIN = 0.60
-# Tiers 1–3 crests may span tiles, so they skip seam crest-shifting.
-INSTAGRAM_GRID_SEAM_FREE_MAX_TIER = 3
-# Clear gap either side of a seam that no Counties stem cell may enter.
-INSTAGRAM_GRID_STEM_SEAM_GAP_PX = 10.0
 INSTAGRAM_GRID_BAND_HEIGHT_RANGE = (300.0, 400.0)
 INSTAGRAM_GRID_STEM_SCALE_MAX = 1.6
 # All Leagues adds many narrow merit columns, which widens the canvas while stem rows keep their
@@ -617,7 +625,7 @@ class PyramidLayout:
     # Counties tier); ``None`` picks the stem tier giving the most balanced heights.
     grid_second_row_last_tier: int | None = None
     # Grid mode: pin each NL2 league (and its Regional 1/2 descendants) to one tile column
-    # when the tier has exactly ``cols`` leagues (:func:`_nl2_third_spans`).
+    # when the tier has exactly ``cols`` leagues (:func:`_nl2_tile_column_edges`).
     nl2_tile_columns: bool = False
 
 
@@ -669,8 +677,27 @@ def _pyramid_layout_scope(layout: PyramidLayout) -> Iterator[None]:
         _pyramid_layout_cv.reset(tok)
 
 
+# Tile seams, shared by both Instagram mosaic presets (``--instagram-grid`` / ``--instagram-3x3``).
+# Crest tiles keep this clearance from vertical seams, in every tier.
+SEAM_CREST_MARGIN_PX = 6.0
+# A layer confined to its centre tile (:func:`_centre_tile_span`) keeps this inset from the seams.
+SEAM_TILE_INSET_PX = 40.0
+# Crest pitch may shrink in these steps (down to this fraction) to create that clearance.
+SEAM_CREST_SHRINK_STEP = 0.02
+SEAM_CREST_SHRINK_MIN = 0.60
+# Clear gap either side of a seam that no Counties stem cell may enter.
+STEM_SEAM_GUTTER_PX = 8.0
+#: Tile column (left → right) for each RFU area's Counties 1 subtrees; areas keep this order.
+STEM_REGION_TILE_COLUMN: dict[str, int] = {
+    "South West": 0,
+    "Midlands": 1,
+    "North": 1,
+    "London & SE": 2,
+}
+
+
 def _grid_seams_x() -> list[float]:
-    """Vertical tile seams (canvas x) in grid mode; empty otherwise."""
+    """Vertical tile seams (canvas x) of an ``--instagram-3x3`` layout; empty otherwise."""
     lay = _layout()
     if lay.grid is None:
         return []
@@ -4040,13 +4067,19 @@ def _outer_span_for_cell(
     return left, right
 
 
-def _nl2_third_spans(n4: int) -> list[tuple[float, float]] | None:
-    """Canvas x-ranges of the tile columns when the ``n4`` NL2 leagues map 1:1 onto them."""
+def _nl2_tile_column_edges(n4: int, row_l: float, row_r: float) -> list[float] | None:
+    """Tier-4 cell edges putting each of the ``n4`` NL2 leagues in its own tile column.
+
+    Only when the ``n4 - 1`` tile seams all fall inside ``[row_l, row_r]`` (and, for a
+    :class:`PyramidLayout` grid, ``nl2_tile_columns`` is set).
+    """
     lay = _layout()
-    if not lay.nl2_tile_columns or lay.grid is None or n4 != lay.grid[1]:
+    if lay.grid is not None and not lay.nl2_tile_columns:
         return None
-    edges = [0.0, *_grid_seams_x(), _effective_canvas_width_px()]
-    return [(edges[i], edges[i + 1]) for i in range(n4)]
+    seams = _tile_seams_x()
+    if len(seams) != n4 - 1 or not all(row_l < s < row_r for s in seams):
+        return None
+    return [row_l, *seams, row_r]
 
 
 @dataclass(frozen=True)
@@ -4163,10 +4196,7 @@ def compute_nested_tier56_layout(
     inner_left_t4 = lay4.row_left_x + gap_t4 / 2
     inner_avail_t4 = lay4.avail_w - gap_t4
 
-    seam_xs = sorted(_instagram_seam_xs_cv.get())
-    thirds = len(seam_xs) == n4 - 1 and all(
-        inner_left_t4 < s < inner_left_t4 + inner_avail_t4 for s in seam_xs
-    )
+    tile_edges = _nl2_tile_column_edges(n4, inner_left_t4, inner_left_t4 + inner_avail_t4)
     tier4_cells_list: list[tuple[float, float]] = []
     for i_nl2, nl2 in enumerate(t4_ordered):
         nk = nl2.league_name
@@ -4174,24 +4204,14 @@ def compute_nested_tier56_layout(
         if not idxs:
             logger.warning("No tier 6 leaves under NL2 %r — using equal-width pyramid.", nk)
             return None
-        if thirds:
-            # Instagram grid: each NL2 owns one column of tiles, bounded by the seams.
-            edges = [inner_left_t4, *seam_xs, inner_left_t4 + inner_avail_t4]
-            xl, xr = edges[i_nl2], edges[i_nl2 + 1]
+        if tile_edges is not None:
+            xl, xr = tile_edges[i_nl2], tile_edges[i_nl2 + 1]
         else:
             lam_a = cumfrac[idxs[0]]
             lam_b = cumfrac[idxs[-1] + 1]
             xl = inner_left_t4 + lam_a * inner_avail_t4
             xr = inner_left_t4 + lam_b * inner_avail_t4
         tier4_cells_list.append((xl, xr - xl))
-
-    thirds = _nl2_third_spans(n4)
-    if thirds is not None:
-        row_l, row_r = inner_left_t4, inner_left_t4 + inner_avail_t4
-        inner_edges = [a for a, _b in thirds[1:]]
-        if all(row_l < e < row_r for e in inner_edges):
-            edges = [row_l, *inner_edges, row_r]
-            tier4_cells_list = [(edges[i], edges[i + 1] - edges[i]) for i in range(n4)]
 
     tier4_cells_list = _apply_interior_column_gaps(tier4_cells_list, gap_t4)
     tier4_rects = {nl2.league_name: tier4_cells_list[i] for i, nl2 in enumerate(t4_ordered)}
@@ -4754,105 +4774,8 @@ def _grid_row_horizontal_offset_px(
     return (cols - n_this_row) * logo_size / 2.0
 
 
-GRID_SEAM_CREST_MARGIN_PX = 5.0
-
-
-def _seam_dodged_slot_xs(
-    slot_xs: list[float], size: float, pad: float, lo: float, hi: float
-) -> list[float]:
-    """Slide crest slots in one grid row so no vertical tile seam cuts a crest.
-
-    For each seam crossing a crest, either the crests up to it shift left or the crests from
-    it onward shift right (smaller move first), staying within ``[lo, hi]``; failing that the
-    whole row shifts. Rows that cannot be cleared keep their original positions.
-    """
-    seams = _grid_seams_x()
-    if not seams or not slot_xs:
-        return slot_xs
-    m = GRID_SEAM_CREST_MARGIN_PX
-
-    def first_hit(xs: list[float], s: float) -> int | None:
-        for i, x in enumerate(xs):
-            if x + pad - m < s < x + size - pad + m:
-                return i
-        return None
-
-    def fits(xs: list[float]) -> bool:
-        return min(xs) + pad >= lo - 0.5 and max(xs) + size - pad <= hi + 0.5
-
-    xs = list(slot_xs)
-    for s in seams:
-        i = first_hit(xs, s)
-        if i is None:
-            continue
-        d_left = xs[i] + size - pad + m - s
-        d_right = s - (xs[i] + pad - m)
-        options = [
-            [x - d_left if j <= i else x for j, x in enumerate(xs)],
-            [x + d_right if j >= i else x for j, x in enumerate(xs)],
-            [x - d_left for x in xs],
-            [x + d_right for x in xs],
-        ]
-        moves = [d_left, d_right, d_left, d_right]
-        order = sorted(range(len(options)), key=lambda k: (moves[k], k))
-        for k in order:
-            cand = options[k]
-            if fits(cand) and all(first_hit(cand, s2) is None for s2 in seams if s2 <= s):
-                xs = cand
-                break
-    if any(first_hit(xs, s) is not None for s in seams):
-        return slot_xs
-    return xs
-
-
-GRID_SEAM_MAX_CREST_SHRINK = 0.4
-# Tiers 1..N may span tile seams (big crests read fine across a seam); no dodge or shrink.
-GRID_SEAM_FREE_MAX_TIER = 3
-GRID_SEAM_CREST_SHRINK_STEP = 0.25 / 12
-
-
 def _crest_slot_pad_px(logo_size: float) -> float:
     return min(max(float(LEAGUE_LOGO_PADDING), logo_size * 0.06), logo_size * 0.12)
-
-
-def _seam_fit_logo_size(
-    logo_size: float,
-    cols: int,
-    rows: int,
-    n_slots: int,
-    content_mid_x: float,
-    area_x: float,
-    area_w: float,
-) -> float:
-    """Largest crest size (≤ ``logo_size``, ≥ ``1 - GRID_SEAM_MAX_CREST_SHRINK`` of it) whose rows
-    can all be slid clear of the vertical tile seams by :func:`_seam_dodged_slot_xs`."""
-    if not _grid_seams_x():
-        return logo_size
-    area_r = area_x + area_w
-    steps = int(GRID_SEAM_MAX_CREST_SHRINK / GRID_SEAM_CREST_SHRINK_STEP + 1e-9)
-    for k in range(steps + 1):
-        size = logo_size * (1.0 - GRID_SEAM_CREST_SHRINK_STEP * k)
-        grid_w = cols * size
-        x0 = max(area_x, min(content_mid_x - grid_w / 2, area_r - grid_w))
-        pad = _crest_slot_pad_px(size)
-        ok = True
-        for r in range(rows):
-            n_row = max(0, min(cols, n_slots - r * cols))
-            if n_row == 0:
-                continue
-            row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, size)
-            xs = [x0 + row_x + c * size for c in range(n_row)]
-            dodged = _seam_dodged_slot_xs(xs, size, pad, area_x, area_r)
-            if any(
-                x + pad - GRID_SEAM_CREST_MARGIN_PX < s < x + size - pad + GRID_SEAM_CREST_MARGIN_PX
-                for x in dodged
-                for s in _grid_seams_x()
-            ):
-                ok = False
-                break
-        if ok:
-            return size
-    return logo_size
 
 
 def _womens_league_logo_cap_px(cell_h: float, visible_tier: int) -> float:
@@ -6276,6 +6199,9 @@ def _render_league_cell(
         grid_left = max(grid_left, safe_left_x)
     if safe_right_x is not None:
         grid_right = min(grid_right, safe_right_x)
+    centre_tile = _centre_tile_span(grid_left, grid_right)
+    if centre_tile is not None:
+        grid_left, grid_right = centre_tile
     logo_area_x = grid_left
     logo_area_w = max(0.0, grid_right - grid_left)
     content_mid_x = logo_area_x + logo_area_w / 2.0
@@ -6372,18 +6298,11 @@ def _render_league_cell(
         logo_cap = _womens_league_logo_cap_px(h, league.tier_num)
         if logo_size > logo_cap > 0:
             logo_size = logo_cap
-    seam_dodge = league.tier_num > GRID_SEAM_FREE_MAX_TIER
     if logo_size > 0 and n_slots > 0:
         logo_area_inner_r = logo_area_x + logo_area_w
-        if seam_dodge:
-            logo_size = _seam_fit_logo_size(
-                logo_size, cols, rows, n_slots, content_mid_x, logo_area_x, logo_area_w
-            )
-        seam_fit = league.tier_num > INSTAGRAM_GRID_SEAM_FREE_MAX_TIER
-        if seam_fit:
-            logo_size = _ig_grid_seam_fit_logo_size(
-                n_slots, cols, logo_size, content_mid_x, logo_area_x, logo_area_inner_r
-            )
+        logo_size = _seam_fit_logo_size(
+            n_slots, cols, logo_size, content_mid_x, logo_area_x, logo_area_inner_r
+        )
         grid_w = cols * logo_size
         grid_h = rows * logo_size
         ideal_x0 = content_mid_x - grid_w / 2
@@ -6411,38 +6330,33 @@ def _render_league_cell(
             crest_img_px = float(slot_inner_px)
             caption_tuple = None
 
+        # Full rows share identical slots, hence identical shifts, so crest columns stay aligned.
         row_slot_xs: list[list[float]] = []
+        unclear_rows = 0
         for r in range(rows):
             row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, logo_size)
-            xs_r = [grid_x0 + row_x + c * logo_size for c in range(cols)]
-            xs_row = xs_r[: max(0, min(cols, n_slots - r * cols))] or xs_r
-            row_slot_xs.append(
-                _seam_dodged_slot_xs(xs_row, logo_size, pad, logo_area_x, logo_area_inner_r)
-                if seam_dodge
-                else xs_row
+            n_row = max(1, min(cols, n_slots - r * cols))
+            xs_row = [grid_x0 + row_x + c * logo_size for c in range(n_row)]
+            shifts = _seam_clear_column_shifts(
+                [x + pad for x in xs_row], slot_inner_px, logo_area_x, logo_area_inner_r
             )
-
-        row_seam_shifts: dict[int, list[float]] = {}
-
-        def _seam_shift(r: int, c: int, row_x: float) -> float:
-            if not seam_fit or not _instagram_seam_xs_cv.get():
-                return 0.0
-            if r not in row_seam_shifts:
-                n_row = min(cols, n_slots - r * cols)
-                lefts = [grid_x0 + row_x + k * logo_size + pad for k in range(n_row)]
-                row_seam_shifts[r] = (
-                    _seam_clear_column_shifts(lefts, slot_inner_px, logo_area_x, logo_area_inner_r)
-                    or [0.0] * n_row
-                )
-            shifts = row_seam_shifts[r]
-            return shifts[c] if c < len(shifts) else 0.0
+            if shifts is None:
+                unclear_rows += 1
+                shifts = [0.0] * n_row
+            row_slot_xs.append([x + s for x, s in zip(xs_row, shifts, strict=True)])
+        if unclear_rows:
+            logger.warning(
+                "Tile seam crosses crests in %d row(s) of %r (tier %d): no room to move them clear.",
+                unclear_rows,
+                league.league_name,
+                league.tier_num,
+            )
 
         idx = 0
         for tm in team_rows:
             r = idx // cols
             c = idx % cols
-            row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, logo_size)
-            cell_x = row_slot_xs[r][c] + _seam_shift(r, c, row_x)
+            cell_x = row_slot_xs[r][c]
             cell_y = grid_y0 + r * logo_size
             bx = cell_x + pad
             by_slot = cell_y + pad
@@ -6498,8 +6412,7 @@ def _render_league_cell(
         if place_extra_badge:
             r = idx // cols
             c = idx % cols
-            row_x = _grid_row_horizontal_offset_px(r, cols, n_slots, logo_size)
-            cell_x = row_slot_xs[r][c] + _seam_shift(r, c, row_x)
+            cell_x = row_slot_xs[r][c]
             cell_y = grid_y0 + r * logo_size
             bx = cell_x + pad
             by_slot = cell_y + pad
@@ -6777,7 +6690,7 @@ def _tier_margin_label_stacked_svg(
     gap = lay.tier_label_edge_gap
     xc = min(ex - gap - slot_w / 2.0, ex_stack - gap - content_w / 2.0)
     seam_pad = 16.0
-    for seam in sorted(_grid_seams_x(), reverse=True):
+    for seam in reversed(_tile_seams_x()):
         if xc - content_w / 2 - seam_pad < seam < xc + content_w / 2 + seam_pad:
             xc = seam - seam_pad - content_w / 2
 
@@ -8396,69 +8309,6 @@ def _stem_partition_roots(
             pos += gap
 
 
-#: Instagram grid tile column (left → right) for each RFU area's Counties 1 subtrees.
-INSTAGRAM_GRID_STEM_REGION_COLUMN: dict[str, int] = {
-    "South West": 0,
-    "Midlands": 1,
-    "North": 1,
-    "London & SE": 2,
-}
-_INSTAGRAM_GRID_STEM_REGION_ORDER = ("South West", "Midlands", "North", "London & SE")
-
-
-def _stem_partition_roots_in_columns(
-    roots: list[StemTreeNode],
-    stem_inner_w: float,
-    seams_rel: Sequence[float],
-    *,
-    equal_weight_pairs: set[frozenset[int]],
-) -> list[list[StemTreeNode]] | None:
-    """Instagram grid: place each Counties 1 subtree whole in its RFU area's tile column.
-
-    Columns follow :data:`INSTAGRAM_GRID_STEM_REGION_COLUMN` (inset by
-    :data:`INSTAGRAM_GRID_STEM_SEAM_GAP_PX` at each seam); roots keep their hint order within an
-    area and areas follow :data:`_INSTAGRAM_GRID_STEM_REGION_ORDER`. A root with no known area
-    joins the column of the root before it. Returns the root groups per column, or ``None``
-    (caller falls back to full width) when there are no seams.
-    """
-    seams = [s for s in sorted(seams_rel) if 0.0 < s < stem_inner_w]
-    if len(seams) != 2 or not roots:
-        return None
-    rank = {r: i for i, r in enumerate(_INSTAGRAM_GRID_STEM_REGION_ORDER)}
-    keyed: list[tuple[int, int, StemTreeNode]] = []
-    prev_region = _INSTAGRAM_GRID_STEM_REGION_ORDER[0]
-    for i, r in enumerate(roots):
-        region = league_rfu_region(r.league)
-        if region not in rank:
-            logger.warning(
-                "Stem root %r has no RFU area; kept beside its neighbour.", r.league.league_name
-            )
-            region = prev_region
-        prev_region = region
-        keyed.append((rank[region], i, r))
-        for d in _iter_stem_subtree(r):
-            dr = league_rfu_region(d.league)
-            if d is not r and dr is not None and dr != region:
-                logger.warning(
-                    "Stem area mismatch: %r (%s) sits under root %r (%s).",
-                    d.league.league_name,
-                    dr,
-                    r.league.league_name,
-                    region,
-                )
-    groups: list[list[StemTreeNode]] = [[], [], []]
-    for rk, _i, r in sorted(keyed, key=lambda t: (t[0], t[1])):
-        groups[INSTAGRAM_GRID_STEM_REGION_COLUMN[_INSTAGRAM_GRID_STEM_REGION_ORDER[rk]]].append(r)
-    g = INSTAGRAM_GRID_STEM_SEAM_GAP_PX
-    edges = [0.0, *seams, stem_inner_w]
-    for j, group in enumerate(groups):
-        lo = edges[j] + (g if j > 0 else 0.0)
-        hi = edges[j + 1] - (g if j < len(seams) else 0.0)
-        if group:
-            _stem_partition_roots(group, hi - lo, equal_weight_pairs=equal_weight_pairs, x0=lo)
-    return groups
-
-
 def _stem_apply_multi_parent_span_layouts(
     roots: list[StemTreeNode],
     *,
@@ -8809,27 +8659,16 @@ class StemLayout:
     stem_inner_w: float
 
 
-GRID_STEM_SEAM_GUTTER_PX = 8.0
-
-
 def _grid_stem_column_spans(stem_inner_w: float) -> list[tuple[float, float]] | None:
     """Stem-relative x-ranges of the tile columns, each inset by a gutter at interior seams."""
     stem_left, _ = _stem_inner_playfield()
-    rel = [s - stem_left for s in _grid_seams_x() if stem_left < s < stem_left + stem_inner_w]
+    rel = [s - stem_left for s in _tile_seams_x() if stem_left < s < stem_left + stem_inner_w]
     if not rel:
         return None
-    g = GRID_STEM_SEAM_GUTTER_PX
+    g = STEM_SEAM_GUTTER_PX
     los = [0.0, *(s + g for s in rel)]
     his = [*(s - g for s in rel), stem_inner_w]
     return list(zip(los, his, strict=True))
-
-
-GRID_STEM_REGION_COLUMNS: dict[str, int] = {
-    "South West": 0,
-    "Midlands": 1,
-    "North": 1,
-    "London & SE": 2,
-}
 
 
 def _stem_partition_roots_into_grid_columns(
@@ -8838,27 +8677,34 @@ def _stem_partition_roots_into_grid_columns(
     *,
     equal_weight_pairs: set[frozenset[int]],
 ) -> bool:
-    """Grid mode: put each Counties 1 root, with its whole subtree, in its RFU area's tile column.
+    """Put each Counties 1 root, with its whole subtree, in its RFU area's tile column.
 
-    Columns follow :data:`GRID_STEM_REGION_COLUMNS` (keeping hint order within a column), so no
-    seam separates a child from its parent and the area colours stay grouped. Each column is
-    laid out by the default partition inside its span.
+    Columns and area order follow :data:`STEM_REGION_TILE_COLUMN` (hint order within an area),
+    so no seam separates a child from its parent and the area colours stay grouped. A root with
+    no known area joins the root before it. Each column is laid out by the default partition
+    inside its span.
     """
     spans = _grid_stem_column_spans(stem_inner_w)
     if spans is None or len(spans) != 3:
         return False
-    groups: list[list[StemTreeNode]] = [[] for _ in spans]
-    for r in roots:
+    area_rank = {a: i for i, a in enumerate(STEM_REGION_TILE_COLUMN)}
+    keyed: list[tuple[int, int, StemTreeNode]] = []
+    prev_area = next(iter(STEM_REGION_TILE_COLUMN))
+    for i, r in enumerate(roots):
         area = league_rfu_region(r.league)
-        col = GRID_STEM_REGION_COLUMNS.get(area or "")
-        if col is None:
+        if area not in area_rank:
             logger.warning(
-                "Stem root %r has no RFU area column (%s); placed in the middle.",
+                "Stem root %r has no RFU area (%s); kept beside its neighbour.",
                 r.league.league_name,
                 area,
             )
-            col = 1
-        groups[col].append(r)
+            area = prev_area
+        prev_area = area
+        keyed.append((area_rank[area], i, r))
+    groups: list[list[StemTreeNode]] = [[] for _ in spans]
+    for rank, _i, r in sorted(keyed, key=lambda t: (t[0], t[1])):
+        area = list(STEM_REGION_TILE_COLUMN)[rank]
+        groups[STEM_REGION_TILE_COLUMN[area]].append(r)
         for desc in _iter_stem_subtree(r):
             d_area = league_rfu_region(desc.league)
             if desc is not r and d_area != area:
@@ -8964,25 +8810,11 @@ def _stem_build_layout(
     two_into_two = _stem_two_into_two_dual_span_pairs(roots)
     for _cl, _cr, pa, pb in two_into_two:
         eq_pairs.add(frozenset({id(pa), id(pb)}))
-    stem_left_x, stem_inner_w = _stem_inner_playfield()
+    _, stem_inner_w = _stem_inner_playfield()
     if not _stem_partition_roots_into_grid_columns(
         roots, stem_inner_w, equal_weight_pairs=eq_pairs
     ):
-        root_groups = _stem_partition_roots_in_columns(
-            roots,
-            stem_inner_w,
-            [s - stem_left_x for s in _instagram_seam_xs_cv.get()],
-            equal_weight_pairs=eq_pairs,
-        )
-        if root_groups is None:
-            _stem_partition_roots(roots, stem_inner_w, equal_weight_pairs=eq_pairs)
-        else:
-            logger.info(
-                "Instagram grid stem columns: %s",
-                " | ".join(
-                    ", ".join(r.league.league_name for r in grp) or "-" for grp in root_groups
-                ),
-            )
+        _stem_partition_roots(roots, stem_inner_w, equal_weight_pairs=eq_pairs)
     dual_skip = frozenset(nid for cl, cr, _, _ in two_into_two for nid in (id(cl), id(cr)))
     collided_spans = _stem_apply_multi_parent_span_layouts(
         roots, equal_weight_pairs=eq_pairs, dual_span_skip_ids=dual_skip
@@ -9556,7 +9388,8 @@ def render_pyramid_svg(
     )
 
     reserve_left = lay0.tier_label_gutter
-    reserve_right = reserve_left if lay0.grid is not None else 0.0
+    # Mirror the label gutter so the pyramid and stem centre on the canvas (merit crops its own).
+    reserve_right = 0.0 if is_merit else reserve_left
     canvas_w = int(math.ceil(canvas_w + reserve_left + reserve_right))
     if lay0.canvas_width is not None:
         canvas_w = int(lay0.canvas_width)
@@ -9566,10 +9399,9 @@ def render_pyramid_svg(
     grid_size: tuple[int, int] | None = None
     grid_band_h: float | None = None
     if instagram_grid:
-        grid_size = instagram_grid_canvas_size(canvas_w)
+        # Sized from the unmirrored width; the right gutter then fits inside the snapped canvas.
+        grid_size = instagram_grid_canvas_size(canvas_w - reserve_right)
         canvas_w = grid_size[0]
-        # Mirror the label gutter inside the fixed canvas so the pyramid and stem centre on W/2.
-        reserve_right = reserve_left
         grid_band_h = (grid_size[1] / 2.0 - _pyramid_top_y()) / INSTAGRAM_GRID_SEAM_AFTER_TIER
         lo, hi = INSTAGRAM_GRID_BAND_HEIGHT_RANGE
         if not lo <= grid_band_h <= hi:

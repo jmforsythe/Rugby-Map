@@ -49,17 +49,21 @@ def test_grid_page_height_is_three_by_four_tiles():
     assert pi._grid_page_height_px(3240, (2, 3)) == 2880
 
 
-def test_seam_dodge_clears_crests_and_is_noop_without_grid():
-    xs = [1000.0 + i * 60.0 for i in range(5)]  # crest at 1060 straddles x=1080
-    assert pi._seam_dodged_slot_xs(xs, 60.0, 4.0, 800.0, 1500.0) == xs
+def test_seam_shifts_clear_3x3_seams_and_are_noop_without_grid():
+    lefts = [1004.0 + i * 60.0 for i in range(5)]  # crest at 1064 straddles x=1080
+    assert pi._seam_clear_column_shifts(lefts, 52.0, 800.0, 1500.0) == [0.0] * 5
     with (
         pi._canvas_width_scope(3240.0),
         pi._pyramid_layout_scope(pi.INSTAGRAM_3X3_LAYOUT),
     ):
-        out = pi._seam_dodged_slot_xs(xs, 60.0, 4.0, 800.0, 1500.0)
+        assert pi._tile_seams_x() == [1080.0, 2160.0]
+        shifts = pi._seam_clear_column_shifts(lefts, 52.0, 800.0, 1500.0)
+    assert shifts is not None
+    out = [x + s for x, s in zip(lefts, shifts, strict=True)]
+    m = pi.SEAM_CREST_MARGIN_PX
     for x in out:
-        assert not (x + 4.0 < 1080.0 < x + 56.0)
-    assert min(out) + 4.0 >= 800.0 and max(out) + 56.0 <= 1500.0
+        assert x + 52.0 <= 1080.0 - m or x >= 1080.0 + m
+    assert min(out) >= 800.0 and max(out) + 52.0 <= 1500.0
 
 
 def test_split_label_two_lines_balances_words():

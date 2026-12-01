@@ -224,6 +224,30 @@ def test_territory_sidecar_version_fingerprint_changes_with_layer_keys() -> None
     assert len(_territory_sidecar_version(layers_a)) == 12
 
 
+def test_territory_sidecar_version_changes_with_shading() -> None:
+    from core.map_builder import _territory_sidecar_version
+
+    layers_a = {"feature_group_a": {"groups": {"North": {"style": {"fillColor": "#f00"}}}}}
+    layers_b = {"feature_group_a": {"groups": {"North": {"style": {"fillColor": "#00f"}}}}}
+    assert _territory_sidecar_version(layers_a) != _territory_sidecar_version(layers_b)
+
+
+def test_seeded_element_ids_repeat_per_seed() -> None:
+    import folium
+
+    from core.map_builder import seeded_element_ids
+
+    def names(seed: str) -> list[str]:
+        with seeded_element_ids(seed):
+            return [folium.FeatureGroup().get_name() for _ in range(3)]
+
+    first = names("dist/2026-2027/Counties_1/index.html")
+    assert names("dist/2026-2027/Counties_1/index.html") == first
+    assert len(set(first)) == 3
+    assert names("dist/2026-2027/Counties_2/index.html") != first
+    assert folium.FeatureGroup().get_name() != folium.FeatureGroup().get_name()
+
+
 def test_inject_presentation_ready_hook_appends_to_saved_map() -> None:
     from folium.plugins import FeatureGroupSubGroup
 

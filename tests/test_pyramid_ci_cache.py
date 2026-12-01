@@ -33,6 +33,27 @@ def test_digest_changes_when_league_data_changes(tmp_path: Path, monkeypatch) ->
     assert d1 != d2
 
 
+def test_digest_covers_other_season_tier_mappings_and_club_geocodes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    season = "2099-2099"
+    monkeypatch.setattr(cache, "REPO_ROOT", tmp_path)
+    _stub_code_paths(tmp_path)
+    data = tmp_path / "data" / "rugby"
+    (data / "tier_mappings").mkdir(parents=True)
+    other_season = data / "tier_mappings" / "2097-2098.json"
+    other_season.write_text("{}", encoding="utf-8")
+    geocodes = data / "club_geocodes.json"
+    geocodes.write_text("{}", encoding="utf-8")
+
+    d1 = cache.pyramid_raster_inputs_digest(season)
+    other_season.write_text('{"parent_overrides": {}}', encoding="utf-8")
+    d2 = cache.pyramid_raster_inputs_digest(season)
+    geocodes.write_text('{"A": {}}', encoding="utf-8")
+    d3 = cache.pyramid_raster_inputs_digest(season)
+    assert len({d1, d2, d3}) == 3
+
+
 def test_save_restore_round_trip(tmp_path: Path, monkeypatch) -> None:
     season = "2098-2098"
     monkeypatch.setattr(cache, "REPO_ROOT", tmp_path)

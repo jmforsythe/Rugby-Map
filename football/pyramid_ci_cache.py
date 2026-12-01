@@ -1,6 +1,7 @@
 """Per-season CI cache for English football pyramid SVG/PNG raster outputs.
 
-Rebuild when geocoded pyramid data, tier_mappings, or :mod:`football.pyramid_image` change.
+Rebuild when geocoded pyramid/feeder data, tier_mappings, or :mod:`football.pyramid_image`
+change.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ _PYRAMID_GLOB_PATTERNS: tuple[str, ...] = (
 
 
 def _hash_file(hasher: hashlib._Hash, path: Path) -> None:
-    hasher.update(path.as_posix().encode("utf-8"))
+    hasher.update(path.relative_to(REPO_ROOT).as_posix().encode("utf-8"))
     hasher.update(b"\0")
     hasher.update(path.read_bytes())
 
@@ -55,11 +56,12 @@ def pyramid_raster_inputs_digest(season: str) -> str:
     for code_path in pyramid_code_paths():
         if code_path.is_file():
             _hash_file(hasher, code_path)
-    geocoded = REPO_ROOT / "data" / "football" / "geocoded_teams" / season / "pyramid"
-    if geocoded.is_dir():
-        for fp in sorted(geocoded.rglob("*")):
-            if fp.is_file():
-                _hash_file(hasher, fp)
+    for subdir in ("pyramid", "feeder"):
+        geocoded = REPO_ROOT / "data" / "football" / "geocoded_teams" / season / subdir
+        if geocoded.is_dir():
+            for fp in sorted(geocoded.rglob("*")):
+                if fp.is_file():
+                    _hash_file(hasher, fp)
     tier_mappings = REPO_ROOT / "data" / "football" / "tier_mappings" / f"{season}.json"
     if tier_mappings.is_file():
         _hash_file(hasher, tier_mappings)

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Per-season CI: distances, then maps ∥ match_day while pyramid PNGs run one-at-a-time.
+# Per-season CI: distances, then maps ∥ match_day while pyramid PNGs run one-at-a-time,
+# then per-map share images (og.jpg / og-portrait.jpg).
 # rugby.distances writes data/rugby/distance_cache/<season>.json (official league travel
 # stats: OSRM routed km/min when the committed global cache exists, else Haversine).
 # deploy.yml packs that file into the season tarball for custom_map at assemble time.
@@ -60,5 +61,11 @@ for pid in "${pids[@]}"; do
     fail=1
   fi
 done
+
+# Share images last, once no other Chromium is running. Unchanged maps reuse
+# images from _og_image_cache/<season> (restored/saved by deploy.yml).
+if [[ "$fail" == "0" ]]; then
+  python -m rugby.og_images --season="$SEASON" --cache-dir _og_image_cache --workers 3
+fi
 
 exit "$fail"

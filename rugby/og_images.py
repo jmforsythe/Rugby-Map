@@ -1,6 +1,7 @@
 """Per-map share images: screenshot each map page and point its OG tags at them.
 
-Runs after ``rugby.maps --production`` for a season. For every map folder under
+Runs after ``rugby.maps --production`` for a season (in CI, at the end of
+``scripts/ci/ci_rugby_season.sh``). For every map folder under
 ``dist/<season>/`` (one with ``index.html`` and ``search.json``) it writes:
 
 - ``og.jpg`` (1200×630): the map's ``og:image`` / ``twitter:image`` for link cards
@@ -168,13 +169,29 @@ def frame_bounds(teams: Bounds | None) -> Bounds:
     return (south, west, north, east)
 
 
+def _territories_digest_bytes(path: Path) -> bytes:
+    """Territory sidecar content without its top-level keys, which are Folium layer
+    variable names (``feature_group_<random>``) that change on every map build."""
+    raw = path.read_bytes()
+    try:
+        layers = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(layers, dict):
+        return raw
+    return "\n".join(sorted(json.dumps(v, sort_keys=True) for v in layers.values())).encode()
+
+
 def content_digest(map_dir: Path) -> str:
     """Digest of what a map's image depends on: its teams and territory shading."""
     h = hashlib.sha256(f"og-images:{CAPTURE_VERSION}".encode())
     for path in sorted([map_dir / "search.json", *map_dir.glob("territories*.json")]):
         if path.is_file():
             h.update(path.name.encode())
-            h.update(path.read_bytes())
+            if path.name.startswith("territories"):
+                h.update(_territories_digest_bytes(path))
+            else:
+                h.update(path.read_bytes())
     return h.hexdigest()
 
 
@@ -207,34 +224,6 @@ def prune_cache(cache_dir: Path, dist_dir: Path, season: str, map_dirs: set[Path
             shutil.rmtree(slot)
             removed += 1
     return removed
-
-
-def materialize_cached_og_into_dist(dist_dir: Path, cache_dir: Path) -> int:
-    """Copy cached share images into *dist_dir* and patch HTML where digests still match.
-
-    Used before capturing another season so earlier backfill work survives a fresh
-    ``dist-pre-og`` download.
-    """
-    patched = 0
-    for stamp in sorted(cache_dir.rglob("digest.txt")):
-        slot = stamp.parent
-        try:
-            map_dir = dist_dir / slot.relative_to(cache_dir)
-        except ValueError:
-            continue
-        index = map_dir / "index.html"
-        if not index.is_file():
-            continue
-        digest = stamp.read_text(encoding="utf-8").strip()
-        if not restore_from_cache(cache_dir, dist_dir, map_dir, digest):
-            continue
-        page_url = absolute_url_for_dist_file(dist_dir, index)
-        new_html = apply_map_og_images(index.read_text(encoding="utf-8"), page_url)
-        if new_html is None:
-            continue
-        index.write_text(new_html, encoding="utf-8")
-        patched += 1
-    return patched
 
 
 def save_to_cache(cache_dir: Path, dist_dir: Path, map_dir: Path, digest: str) -> None:
@@ -479,11 +468,6 @@ def main() -> int:
         help="Directory (inside the repo) to reuse images from between runs.",
     )
     parser.add_argument("--workers", type=int, default=3, help="Maps captured at once.")
-    parser.add_argument(
-        "--materialize-cache",
-        action="store_true",
-        help="Apply every valid cache slot into dist/ before capturing --season (backfill runs).",
-    )
     opts = parser.parse_args()
     if not 1 <= opts.workers <= 8:
         parser.error("--workers must be between 1 and 8")
@@ -495,10 +479,6 @@ def main() -> int:
         return 2
 
     start = time.monotonic()
-    if opts.cache_dir and opts.materialize_cache:
-        restored = materialize_cached_og_into_dist(DIST_DIR, opts.cache_dir)
-        logger.info("Materialized %d map page(s) from cache into dist/", restored)
-
     cached, captured, failed = generate_og_images(
         opts.season, cache_dir=opts.cache_dir, workers=opts.workers
     )

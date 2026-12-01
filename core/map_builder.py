@@ -7,17 +7,22 @@ sport, league structure, or data source -- the caller provides pre-built
 MarkerItem objects and a MapConfig with all project-specific settings.
 """
 
+import contextlib
+import functools
 import hashlib
 import json
 import logging
 import math
+import threading
 from collections import defaultdict
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import lru_cache
 from html import escape
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
+import branca.element
 import folium
 import numpy as np
 from branca.element import MacroElement
@@ -43,6 +48,44 @@ from core.map_search import inject_team_search, team_search_rows, write_team_sea
 from core.patterns import stripe_css_gradient, stripe_pattern_svg
 
 logger = logging.getLogger(__name__)
+
+_element_ids = threading.local()
+_random_element_id = branca.element.Element._generate_id
+
+
+def _seeded_element_id(cls: type) -> str:
+    seed = getattr(_element_ids, "seed", None)
+    if seed is None:
+        return _random_element_id()
+    _element_ids.count += 1
+    return hashlib.sha256(f"{seed}:{_element_ids.count}".encode()).hexdigest()[:32]
+
+
+# Branca names every element's JS variable (``feature_group_<id>``) from os.urandom,
+# so an unchanged map would get different HTML and territories.json on each build.
+branca.element.Element._generate_id = classmethod(_seeded_element_id)  # type: ignore[method-assign]
+
+
+@contextlib.contextmanager
+def seeded_element_ids(seed: str) -> Iterator[None]:
+    """Give Folium elements created inside this block IDs derived from *seed* and
+    creation order, so rebuilding the same map yields the same variable names."""
+    prev = getattr(_element_ids, "seed", None), getattr(_element_ids, "count", 0)
+    _element_ids.seed, _element_ids.count = seed, 0
+    try:
+        yield
+    finally:
+        _element_ids.seed, _element_ids.count = prev
+
+
+def _with_seeded_element_ids(fn: Callable[..., None]) -> Callable[..., None]:
+    @functools.wraps(fn)
+    def wrapper(items: Any, output_path: Path, *args: Any, **kwargs: Any) -> None:
+        with seeded_element_ids(Path(output_path).as_posix()):
+            fn(items, output_path, *args, **kwargs)
+
+    return wrapper
+
 
 # Leaflet zoom granularity: quarter steps via init options + runtime patch + stepper UI.
 MAP_ZOOM_SNAP = 0.25
@@ -1574,14 +1617,15 @@ def _collect_territory_export(
 
 
 def _territory_sidecar_version(layers: dict[str, Any]) -> str:
-    """Fingerprint of Folium layer variable names embedded in the sidecar fetch URL.
+    """Fingerprint of the sidecar's content (layer variable names and shading),
+    embedded in its fetch URL.
 
-    Each map regeneration gets new ``feature_group_*`` hashes, so a version query
-    param busts the service worker's stale-while-revalidate cache when HTML and
-    JSON would otherwise disagree after deploy.
+    Busts the service worker's stale-while-revalidate cache whenever the JSON
+    changes, so new HTML is never paired with an old sidecar, while an unchanged
+    map keeps the same URL across deploys.
     """
-    digest = hashlib.sha256("|".join(sorted(layers)).encode()).hexdigest()
-    return digest[:12]
+    payload = json.dumps(layers, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()[:12]
 
 
 def _write_territories_sidecar(
@@ -1663,9 +1707,9 @@ def _get_territory_loader_script(sidecar_name: str, sidecar_version: str) -> str
     long before any layer variable exists. Groups are then added progressively
     across animation frames rather than in one blocking batch.
 
-    The fetch URL carries a build-time ``?v=`` fingerprint of the Folium layer
-    variable names so a service-worker cache entry from a previous deploy cannot
-    be served against freshly generated HTML. Retries the fetch on failure (a
+    The fetch URL carries a build-time ``?v=`` fingerprint of the sidecar's
+    content so a service-worker cache entry from a previous deploy cannot be
+    served against freshly generated HTML. Retries the fetch on failure (a
     transient network blip or cold CDN edge can take longer than a couple of
     seconds to clear) and, if a controlling service worker is present, also
     asks it to precache the sidecar in the background -- so a *second* tab/reload
@@ -3487,6 +3531,7 @@ def _territory_cache_key(
     return (entry, floor, names)
 
 
+@_with_seeded_element_ids
 def generate_single_group_map(
     items: list[MarkerItem],
     output_path: Path,
@@ -3637,6 +3682,7 @@ def generate_single_group_map(
     logger.info("Saved %s map with %d items to: %s", config.title, len(all_placed), output_path)
 
 
+@_with_seeded_element_ids
 def generate_multi_group_map(
     items: list[MarkerItem],
     output_path: Path,

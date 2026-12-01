@@ -173,7 +173,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-py3.12-${{ hashFiles('requirements.txt') }}
 
-      - name: Install Playwright for pyramid PNG export
+      - name: Install Playwright for pyramid PNG export and map share images
         run: |
           pip install "playwright>=1.40"
           python -m playwright install chromium --with-deps
@@ -223,11 +223,31 @@ jobs:
             echo "PYRAMID_RASTER_CACHE_RESTORED=1" >> "$GITHUB_ENV"
           fi
 
-      - name: Rugby — distances, maps, pyramids, match_day (parallel)
+      - name: Prepare map share image cache directory
+        run: mkdir -p "_og_image_cache/${{ matrix.season }}"
+
+      # Saved under a digest of every map's content stamp, so a new entry is only
+      # written when some map's share image was retaken or dropped.
+      - name: Restore map share image cache
+        uses: actions/cache/restore@v4
+        with:
+          path: _og_image_cache/${{ matrix.season }}
+          key: map-og-images-${{ matrix.season }}-${{ github.run_id }}
+          restore-keys: |
+            map-og-images-${{ matrix.season }}-
+
+      - name: Rugby — distances, maps, pyramids, match_day, share images
         env:
           SEASON: ${{ matrix.season }}
         run: |
           bash scripts/ci/ci_rugby_season.sh "$SEASON"
+
+      - name: Save map share image cache
+        if: hashFiles(format('_og_image_cache/{0}/**/digest.txt', matrix.season)) != ''
+        uses: actions/cache/save@v4
+        with:
+          path: _og_image_cache/${{ matrix.season }}
+          key: map-og-images-${{ matrix.season }}-${{ hashFiles(format('_og_image_cache/{0}/**/digest.txt', matrix.season)) }}
 
       - name: Save pyramid raster cache
         if: env.PYRAMID_RASTER_CACHE_RESTORED != '1'
@@ -510,7 +530,6 @@ jobs:
         run: |
           python -m rugby.stats_pages --production
 
-      # Default share tags only; per-map captures land in og-images → deploy-full.
       - name: Rugby — sitemap & robots.txt
         run: |
           python -m rugby.seo --production
@@ -565,42 +584,30 @@ jobs:
           echo "week=${week}" >> "$GITHUB_OUTPUT"
           echo "### Social assets: https://rugbyunionmap.uk/social/weekly/${week}/post.json" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload dist snapshot for OG pass
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist-pre-og
-          path: dist
-          retention-days: 1
-
       - name: Setup Pages
         uses: actions/configure-pages@v4
 
-      - name: Upload Pages artifact (default share images)
+      - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v4
         with:
-          name: github-pages-quick
           path: "dist"
 
-  deploy-quick:
+  deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: assemble
     steps:
-      - name: Deploy to GitHub Pages (maps live)
+      - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-        with:
-          artifact_name: github-pages-quick
-
-  # Per-map OG captures + deploy-full: see deploy-og.yml (workflow_run after this succeeds).
 
   # A dispatch made with GITHUB_TOKEN does start a new run (unlike a push), so
   # the Monday chain is fixtures -> deploy -> social-weekly.
   post-instagram:
     runs-on: ubuntu-latest
-    needs: [assemble, deploy-quick]
+    needs: [assemble, deploy]
     if: >-
       inputs.post_instagram == true &&
       needs.assemble.outputs.social_week != ''

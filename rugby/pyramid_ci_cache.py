@@ -1,6 +1,7 @@
 """Per-season CI cache for pyramid SVG/PNG raster outputs.
 
-Rebuild when league_data, tier_mappings, or :mod:`rugby.pyramid_image` change.
+Rebuild when league_data, any season's tier_mappings (cross-season parent links are
+merged in), club coordinates, or :mod:`rugby.pyramid_image` and its helpers change.
 """
 
 from __future__ import annotations
@@ -21,6 +22,17 @@ PYRAMID_RASTER_CACHE_ROOT = REPO_ROOT / "_pyramid_raster_cache"
 _PYRAMID_CODE_RELPATHS: tuple[str, ...] = (
     "rugby/pyramid_image.py",
     "rugby/tiers.py",
+    "rugby/clubs.py",
+    "rugby/addresses.py",
+    "rugby/distance_lookup.py",
+    "core/slugs.py",
+)
+
+# Tier-7 sibling ordering uses league centroids built from these.
+_CLUB_DATA_RELPATHS: tuple[str, ...] = (
+    "data/rugby/club_names.json",
+    "data/rugby/club_addresses.json",
+    "data/rugby/club_geocodes.json",
 )
 
 
@@ -40,7 +52,7 @@ _PYRAMID_GLOB_PATTERNS: tuple[str, ...] = (
 
 
 def _hash_file(hasher: hashlib._Hash, path: Path) -> None:
-    hasher.update(path.as_posix().encode("utf-8"))
+    hasher.update(path.relative_to(REPO_ROOT).as_posix().encode("utf-8"))
     hasher.update(b"\0")
     hasher.update(path.read_bytes())
 
@@ -51,14 +63,18 @@ def pyramid_raster_inputs_digest(season: str) -> str:
     for code_path in pyramid_code_paths():
         if code_path.is_file():
             _hash_file(hasher, code_path)
+    for rel in _CLUB_DATA_RELPATHS:
+        if (REPO_ROOT / rel).is_file():
+            _hash_file(hasher, REPO_ROOT / rel)
     league_data = REPO_ROOT / "data" / "rugby" / "league_data" / season
     if league_data.is_dir():
         for fp in sorted(league_data.rglob("*")):
             if fp.is_file():
                 _hash_file(hasher, fp)
-    tier_mappings = REPO_ROOT / "data" / "rugby" / "tier_mappings" / f"{season}.json"
-    if tier_mappings.is_file():
-        _hash_file(hasher, tier_mappings)
+    tier_mappings = REPO_ROOT / "data" / "rugby" / "tier_mappings"
+    if tier_mappings.is_dir():
+        for fp in sorted(tier_mappings.glob("*.json")):
+            _hash_file(hasher, fp)
     return hasher.hexdigest()[:32]
 
 

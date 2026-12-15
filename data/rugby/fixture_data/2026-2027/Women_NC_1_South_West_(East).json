@@ -272,28 +272,26 @@
       "time": "",
       "home_team_id": 124605,
       "away_team_id": 3543,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299683"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299683",
+      "status": "HWO"
     },
     {
       "date": "2026-12-13",
       "time": "",
       "home_team_id": 6838,
       "away_team_id": 124280,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299680"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299680",
+      "home_score": 10,
+      "away_score": 15
     },
     {
       "date": "2026-12-13",
       "time": "",
       "home_team_id": 124338,
       "away_team_id": 10564,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299679"
-    },
-    {
-      "date": "2026-12-13",
-      "time": "",
-      "home_team_id": 13650,
-      "away_team_id": 123223,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299681"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299679",
+      "home_score": 76,
+      "away_score": 0
     },
     {
       "date": "2026-12-20",
@@ -506,10 +504,17 @@
       "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299716"
     },
     {
+      "date": "2027-03-28",
+      "time": "",
+      "home_team_id": 13650,
+      "away_team_id": 123223,
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1335196"
+    },
+    {
       "date": "2027-04-04",
       "time": "",
-      "home_team_id": 3543,
-      "away_team_id": 124605,
+      "home_team_id": 124605,
+      "away_team_id": 3543,
       "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1299719"
     },
     {

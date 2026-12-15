@@ -278,36 +278,42 @@
       "home_team_id": 2275,
       "away_team_id": 25654,
       "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1317384",
-      "home_score": 39,
-      "away_score": 10
+      "status": "AWO"
     },
     {
       "date": "2026-12-12",
       "time": "",
       "home_team_id": 6450,
       "away_team_id": 2275,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1306100"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1306100",
+      "home_score": 31,
+      "away_score": 0
     },
     {
       "date": "2026-12-12",
       "time": "",
       "home_team_id": 12418,
       "away_team_id": 13069,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1305487"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1305487",
+      "home_score": 26,
+      "away_score": 7
     },
     {
       "date": "2026-12-13",
       "time": "",
       "home_team_id": 94010,
       "away_team_id": 7284,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1300376"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1300376",
+      "home_score": 24,
+      "away_score": 21
     },
     {
       "date": "2026-12-13",
       "time": "",
       "home_team_id": 25654,
       "away_team_id": 125690,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1300377"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1300377",
+      "status": "HWO"
     },
     {
       "date": "2026-12-19",
@@ -328,7 +334,8 @@
       "time": "",
       "home_team_id": 19782,
       "away_team_id": 25654,
-      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1300381"
+      "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1300381",
+      "status": "AWO"
     },
     {
       "date": "2027-01-09",
@@ -634,8 +641,8 @@
     {
       "date": "2027-04-04",
       "time": "",
-      "home_team_id": 125690,
-      "away_team_id": 25654,
+      "home_team_id": 25654,
+      "away_team_id": 125690,
       "match_url": "https://www.englandrugby.com/fixtures-and-results/match-centre-community?matchId=1300417"
     },
     {

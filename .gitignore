@@ -58,6 +58,7 @@ screenshots/review/
 # WIP review / migration session state (regenerate locally)
 data/rugby/_*.json
 data/rugby/review/
+data/rugby/reference/
 
 # Runtime logs
 *.log

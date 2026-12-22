@@ -166,17 +166,13 @@ jobs:
         run: |
           pip install -r requirements.txt
 
+      # ci_rugby_season.sh installs Playwright only when something needs rendering.
       - name: Cache Playwright Chromium
         uses: actions/cache@v4
         id: playwright-cache
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-py3.12-${{ hashFiles('requirements.txt') }}
-
-      - name: Install Playwright for pyramid PNG export and map share images
-        run: |
-          pip install "playwright>=1.40"
-          python -m playwright install chromium --with-deps
 
       - name: Restore boundary GeoJSON cache
         uses: actions/download-artifact@v4
@@ -196,32 +192,15 @@ jobs:
       - name: Extract dist/shared into workspace
         run: mkdir -p dist && tar --zstd -xf rugby-dist-shared.tar.zst -C dist
 
-      - name: Pyramid raster cache digest
-        id: pyramid-cache-digest
-        env:
-          SEASON: ${{ matrix.season }}
-        run: echo "digest=$(python -m rugby.pyramid_ci_cache digest "$SEASON")" >> "$GITHUB_OUTPUT"
-
+      # Keyed per SVG inside the directory, so the newest entry always applies.
       - name: Restore pyramid raster cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         id: pyramid-raster-cache
         with:
           path: _pyramid_raster_cache/${{ matrix.season }}
-          key: pyramid-raster-${{ matrix.season }}-${{ steps.pyramid-cache-digest.outputs.digest }}
+          key: pyramid-svg-raster-${{ matrix.season }}-${{ github.run_id }}
           restore-keys: |
-            pyramid-raster-${{ matrix.season }}-
-
-      - name: Restore cached pyramid artifacts into dist
-        env:
-          SEASON: ${{ matrix.season }}
-          DIGEST: ${{ steps.pyramid-cache-digest.outputs.digest }}
-        run: |
-          set -eo pipefail
-          mkdir -p "dist/${SEASON}"
-          if python -m rugby.pyramid_ci_cache check "$SEASON" --digest "$DIGEST"; then
-            python -m rugby.pyramid_ci_cache restore "$SEASON" --digest "$DIGEST"
-            echo "PYRAMID_RASTER_CACHE_RESTORED=1" >> "$GITHUB_ENV"
-          fi
+            pyramid-svg-raster-${{ matrix.season }}-
 
       - name: Prepare map share image cache directory
         run: mkdir -p "_og_image_cache/${{ matrix.season }}"
@@ -250,11 +229,14 @@ jobs:
           key: map-og-images-${{ matrix.season }}-${{ hashFiles(format('_og_image_cache/{0}/**/digest.txt', matrix.season)) }}
 
       - name: Save pyramid raster cache
-        if: env.PYRAMID_RASTER_CACHE_RESTORED != '1'
-        env:
-          SEASON: ${{ matrix.season }}
-          DIGEST: ${{ steps.pyramid-cache-digest.outputs.digest }}
-        run: python -m rugby.pyramid_ci_cache save "$SEASON" --digest "$DIGEST"
+        if: >-
+          hashFiles(format('_pyramid_raster_cache/{0}/manifest.txt', matrix.season)) != '' &&
+          steps.pyramid-raster-cache.outputs.cache-matched-key != format('pyramid-svg-raster-{0}-{1}',
+          matrix.season, hashFiles(format('_pyramid_raster_cache/{0}/manifest.txt', matrix.season)))
+        uses: actions/cache/save@v4
+        with:
+          path: _pyramid_raster_cache/${{ matrix.season }}
+          key: pyramid-svg-raster-${{ matrix.season }}-${{ hashFiles(format('_pyramid_raster_cache/{0}/manifest.txt', matrix.season)) }}
 
       # Tarball layout: dist/<season>/… plus data/rugby/distance_cache/<season>.json
       # (official league travel stats for custom-map teams.js — routed km/min when

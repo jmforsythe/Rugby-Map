@@ -1,4 +1,4 @@
-"""Tests for per-season pyramid raster CI cache."""
+"""Tests for the SVG-keyed pyramid raster CI cache."""
 
 from __future__ import annotations
 
@@ -7,72 +7,61 @@ from pathlib import Path
 from rugby import pyramid_ci_cache as cache
 
 
-def _stub_code_paths(tmp_path: Path) -> None:
-    """Give the digest stable code inputs, refusing to touch anything outside ``tmp_path``."""
-    for code in cache.pyramid_code_paths():
-        assert tmp_path in code.parents, f"would write to real source file {code}"
-        code.parent.mkdir(parents=True, exist_ok=True)
-        code.write_text("# stub\n", encoding="utf-8")
+def _cache(tmp_path: Path, *, salt: str = "code-v1", offline: bool = False):
+    return cache.PyramidRasterCache(tmp_path / "rasters", salt=salt, offline=offline)
 
 
-def test_digest_changes_when_league_data_changes(tmp_path: Path, monkeypatch) -> None:
-    season = "2099-2099"
-    geo = tmp_path / "data" / "rugby" / "league_data" / season
-    geo.mkdir(parents=True)
-    league = geo / "National_1.json"
-    league.write_text('{"league_name": "x", "teams": []}', encoding="utf-8")
-
-    monkeypatch.setattr(cache, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(cache, "DIST_DIR", tmp_path / "dist")
-    monkeypatch.setattr(cache, "PYRAMID_RASTER_CACHE_ROOT", tmp_path / "_pyramid_raster_cache")
-    _stub_code_paths(tmp_path)
-
-    d1 = cache.pyramid_raster_inputs_digest(season)
-    league.write_text('{"league_name": "y", "teams": []}', encoding="utf-8")
-    d2 = cache.pyramid_raster_inputs_digest(season)
-    assert d1 != d2
+def test_key_depends_on_svg_variant_and_salt(tmp_path: Path) -> None:
+    c = _cache(tmp_path)
+    base = c.key("<svg>a</svg>", "full scale=2.0")
+    assert base == c.key("<svg>a</svg>", "full scale=2.0")
+    assert base != c.key("<svg>b</svg>", "full scale=2.0")
+    assert base != c.key("<svg>a</svg>", "full scale=1.0")
+    assert base != _cache(tmp_path, salt="code-v2").key("<svg>a</svg>", "full scale=2.0")
 
 
-def test_digest_covers_other_season_tier_mappings_and_club_geocodes(
-    tmp_path: Path, monkeypatch
-) -> None:
-    season = "2099-2099"
-    monkeypatch.setattr(cache, "REPO_ROOT", tmp_path)
-    _stub_code_paths(tmp_path)
-    data = tmp_path / "data" / "rugby"
-    (data / "tier_mappings").mkdir(parents=True)
-    other_season = data / "tier_mappings" / "2097-2098.json"
-    other_season.write_text("{}", encoding="utf-8")
-    geocodes = data / "club_geocodes.json"
-    geocodes.write_text("{}", encoding="utf-8")
+def test_store_then_restore_round_trip(tmp_path: Path) -> None:
+    c = _cache(tmp_path)
+    full, preview = tmp_path / "out" / "pyramid.png", tmp_path / "out" / "pyramid.preview.png"
+    full.parent.mkdir()
+    full.write_bytes(b"full")
+    preview.write_bytes(b"preview")
+    outputs = {cache.RASTER_FULL: full, cache.RASTER_PREVIEW: preview}
+    key = c.key("<svg/>", "full")
 
-    d1 = cache.pyramid_raster_inputs_digest(season)
-    other_season.write_text('{"parent_overrides": {}}', encoding="utf-8")
-    d2 = cache.pyramid_raster_inputs_digest(season)
-    geocodes.write_text('{"A": {}}', encoding="utf-8")
-    d3 = cache.pyramid_raster_inputs_digest(season)
-    assert len({d1, d2, d3}) == 3
+    assert not c.restore(key, outputs)
+    c.store(key, outputs)
+    full.unlink()
+    preview.unlink()
+
+    assert c.restore(key, outputs)
+    assert full.read_bytes() == b"full"
+    assert preview.read_bytes() == b"preview"
 
 
-def test_save_restore_round_trip(tmp_path: Path, monkeypatch) -> None:
-    season = "2098-2098"
-    monkeypatch.setattr(cache, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(cache, "DIST_DIR", tmp_path / "dist")
-    monkeypatch.setattr(cache, "PYRAMID_RASTER_CACHE_ROOT", tmp_path / "_pyramid_raster_cache")
-    _stub_code_paths(tmp_path)
+def test_store_skips_incomplete_outputs(tmp_path: Path) -> None:
+    c = _cache(tmp_path)
+    full = tmp_path / "pyramid.png"
+    full.write_bytes(b"full")
+    outputs = {cache.RASTER_FULL: full, cache.RASTER_PREVIEW: tmp_path / "missing.png"}
+    c.store("k", outputs)
+    assert not (c.root / "k").exists()
 
-    geo = tmp_path / "data" / "rugby" / "league_data" / season
-    geo.mkdir(parents=True)
-    (geo / "National_1.json").write_text("{}", encoding="utf-8")
 
-    dist = tmp_path / "dist" / season
-    dist.mkdir(parents=True)
-    (dist / "pyramid.svg").write_text("<svg></svg>", encoding="utf-8")
-    (dist / "pyramid.preview.png").write_bytes(b"preview")
-    (dist / "pyramid.png").write_bytes(b"full")
+def test_prune_keeps_only_entries_used_this_run(tmp_path: Path) -> None:
+    c = _cache(tmp_path)
+    png = tmp_path / "p.png"
+    png.write_bytes(b"x")
+    c.store("old", {cache.RASTER_PREVIEW: png})
+    c.store("new", {cache.RASTER_PREVIEW: png})
+    cache.prune(c.root)
+    assert (c.root / cache.MANIFEST_FILE).read_text(encoding="utf-8") == "new\nold\n"
 
-    assert cache.save_pyramid_raster_cache(season) == 0
-    (dist / "pyramid.png").unlink()
-    assert cache.cache_is_valid(season)
-    assert cache.restore_pyramid_raster_cache(season) == 0
-    assert (dist / "pyramid.png").is_file()
+    # Next run only touches "new".
+    assert c.restore("new", {cache.RASTER_PREVIEW: tmp_path / "again.png"})
+    c.record_miss(tmp_path / "changed.svg")
+    assert cache.prune(c.root) == 1
+    assert not (c.root / "old").exists()
+    assert (c.root / cache.MANIFEST_FILE).read_text(encoding="utf-8") == "new\n"
+    assert not (c.root / cache.USED_FILE).exists()
+    assert not (c.root / cache.MISSES_FILE).exists()

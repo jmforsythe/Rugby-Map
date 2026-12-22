@@ -94,9 +94,81 @@ def test_write_pyramid_preview_png_accepts_large_football_labels_size(tmp_path: 
         assert im.size[0] == 760
 
 
-def test_football_labels_estimated_pixels_use_svg_preview() -> None:
-    w, h = 8934, 2764
-    assert w * 2 * h * 2 >= pi.PYRAMID_PREVIEW_FROM_SVG_PIXEL_THRESHOLD
+_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="600"></svg>'
+
+
+def _png_args(**overrides: object) -> argparse.Namespace:
+    values: dict[str, object] = {
+        "png": True,
+        "png_force_full": False,
+        "output": None,
+        "png_output": None,
+        "png_scale": 2.0,
+        "no_png_preview": False,
+        "png_preview_max_width": pi.PYRAMID_PREVIEW_MAX_WIDTH,
+        "png_image_timeout_ms": 1000.0,
+        "raster_cache_dir": None,
+        "raster_cache_offline": False,
+    }
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
+def _fake_rasteriser(monkeypatch, calls: list[str]) -> None:
+    def fake(svg_path: Path, png_path: Path, *, scale: float = 1.0, **_kwargs: object) -> None:
+        calls.append(png_path.name)
+        w, h = pi._parse_svg_dimensions(svg_path.read_text(encoding="utf-8"))
+        Image.new("RGBA", (int(w * scale), int(h * scale)), (10, 20, 30, 255)).save(png_path)
+
+    monkeypatch.setattr(pi, "rasterise_svg_to_png", fake)
+
+
+def test_full_png_preview_is_downscaled_not_rasterised_again(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+    _fake_rasteriser(monkeypatch, calls)
+    svg_path, png_path = tmp_path / "pyramid-all-leagues.svg", tmp_path / "pyramid-all-leagues.png"
+
+    assert pi._write_pyramid_svg_and_png(_SVG, svg_path, png_path, _png_args()) == 0
+
+    assert calls == ["pyramid-all-leagues.png"]
+    with Image.open(tmp_path / "pyramid-all-leagues.preview.png") as im:
+        assert im.size == (pi.PYRAMID_PREVIEW_MAX_WIDTH_WIDE, 912)
+
+
+def test_raster_cache_reuses_png_for_unchanged_svg(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+    _fake_rasteriser(monkeypatch, calls)
+    args = _png_args(raster_cache_dir=tmp_path / "cache")
+    svg_path, png_path = tmp_path / "pyramid.svg", tmp_path / "pyramid.png"
+
+    assert pi._write_pyramid_svg_and_png(_SVG, svg_path, png_path, args) == 0
+    png_path.unlink()
+    (tmp_path / "pyramid.preview.png").unlink()
+    assert pi._write_pyramid_svg_and_png(_SVG, svg_path, png_path, args) == 0
+
+    assert calls == ["pyramid.png"]
+    assert png_path.is_file()
+    assert (tmp_path / "pyramid.preview.png").is_file()
+
+
+def test_offline_raster_cache_records_changed_svg_without_rasterising(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls: list[str] = []
+    _fake_rasteriser(monkeypatch, calls)
+    cache_dir = tmp_path / "cache"
+    svg_path, png_path = tmp_path / "pyramid.svg", tmp_path / "pyramid.png"
+    pi._write_pyramid_svg_and_png(_SVG, svg_path, png_path, _png_args(raster_cache_dir=cache_dir))
+    png_path.unlink()
+
+    changed = _SVG.replace("</svg>", "<rect/></svg>")
+    offline = _png_args(raster_cache_dir=cache_dir, raster_cache_offline=True)
+    assert pi._write_pyramid_svg_and_png(changed, svg_path, png_path, offline) == 0
+
+    assert calls == ["pyramid.png"]
+    assert not png_path.exists()
+    assert svg_path.read_text(encoding="utf-8") == changed
+    assert (cache_dir / "misses.txt").read_text(encoding="utf-8") == "pyramid.svg\n"
 
 
 def test_preview_html_links_svg_and_swaps_png_on_contextmenu() -> None:

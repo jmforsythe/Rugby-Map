@@ -199,14 +199,20 @@ def _cache_slot(cache_dir: Path, dist_dir: Path, map_dir: Path) -> Path:
     return cache_dir / map_dir.relative_to(dist_dir)
 
 
-def restore_from_cache(cache_dir: Path, dist_dir: Path, map_dir: Path, digest: str) -> bool:
-    """Copy cached images into *map_dir* when they were taken from the same content."""
+def cache_is_current(cache_dir: Path, dist_dir: Path, map_dir: Path, digest: str) -> bool:
+    """True when the cache holds every image for *map_dir*, taken from the same content."""
     slot = _cache_slot(cache_dir, dist_dir, map_dir)
     stamp = slot / "digest.txt"
     if not stamp.is_file() or stamp.read_text(encoding="utf-8").strip() != digest:
         return False
-    if not all((slot / shot.filename).is_file() for shot in SHOTS):
+    return all((slot / shot.filename).is_file() for shot in SHOTS)
+
+
+def restore_from_cache(cache_dir: Path, dist_dir: Path, map_dir: Path, digest: str) -> bool:
+    """Copy cached images into *map_dir* when they were taken from the same content."""
+    if not cache_is_current(cache_dir, dist_dir, map_dir, digest):
         return False
+    slot = _cache_slot(cache_dir, dist_dir, map_dir)
     for shot in SHOTS:
         shutil.copy2(slot / shot.filename, map_dir / shot.filename)
     return True
@@ -394,6 +400,16 @@ def _repo_dir(value: str) -> Path:
     return path
 
 
+def count_pending(season: str, *, dist_dir: Path = DIST_DIR, cache_dir: Path | None = None) -> int:
+    """How many of *season*'s maps would need a fresh capture (no matching cached images)."""
+    return sum(
+        1
+        for index in discover_map_pages(dist_dir, season)
+        if cache_dir is None
+        or not cache_is_current(cache_dir, dist_dir, index.parent, content_digest(index.parent))
+    )
+
+
 def generate_og_images(
     season: str, *, dist_dir: Path = DIST_DIR, cache_dir: Path | None = None, workers: int = 3
 ) -> tuple[int, int, int]:
@@ -468,15 +484,26 @@ def main() -> int:
         help="Directory (inside the repo) to reuse images from between runs.",
     )
     parser.add_argument("--workers", type=int, default=3, help="Maps captured at once.")
+    parser.add_argument(
+        "--count-pending",
+        action="store_true",
+        help="Print how many maps need a fresh capture and exit without changing anything.",
+    )
     opts = parser.parse_args()
     if not 1 <= opts.workers <= 8:
         parser.error("--workers must be between 1 and 8")
 
-    try:
-        importlib.import_module("playwright.async_api")
-    except ImportError:
-        logger.error("Install Playwright and run: python -m playwright install chromium")
-        return 2
+    pending = count_pending(opts.season, cache_dir=opts.cache_dir)
+    if opts.count_pending:
+        print(pending)
+        return 0
+
+    if pending:
+        try:
+            importlib.import_module("playwright.async_api")
+        except ImportError:
+            logger.error("Install Playwright and run: python -m playwright install chromium")
+            return 2
 
     start = time.monotonic()
     cached, captured, failed = generate_og_images(

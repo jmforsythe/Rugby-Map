@@ -12,6 +12,7 @@ from rugby.og_images import (
     SHOTS,
     apply_map_og_images,
     content_digest,
+    count_pending,
     discover_map_pages,
     frame_bounds,
     map_image_alt,
@@ -120,6 +121,20 @@ def test_cache_round_trip_and_digest_changes_with_teams(tmp_path: Path) -> None:
 
     (map_dir / "search.json").write_text("[]", encoding="utf-8")
     assert content_digest(map_dir) != digest
+
+
+def test_count_pending_only_counts_maps_without_current_cached_images(tmp_path: Path) -> None:
+    dist, cache = tmp_path / "dist", tmp_path / "cache"
+    cached = _write_map(dist, "2026-2027/Counties_1", [{"n": "A", "lat": 51.0, "lng": -1.0}])
+    _write_map(dist, "2026-2027/Counties_2", [{"n": "B", "lat": 52.0, "lng": -1.0}])
+    for shot in SHOTS:
+        (cached / shot.filename).write_bytes(b"jpeg")
+    save_to_cache(cache, dist, cached, content_digest(cached))
+
+    assert count_pending("2026-2027", dist_dir=dist, cache_dir=cache) == 1
+    assert count_pending("2026-2027", dist_dir=dist, cache_dir=None) == 2
+    (cached / "search.json").write_text("[]", encoding="utf-8")
+    assert count_pending("2026-2027", dist_dir=dist, cache_dir=cache) == 2
 
 
 def test_digest_ignores_folium_layer_names_in_territories(tmp_path: Path) -> None:

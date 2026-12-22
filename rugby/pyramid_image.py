@@ -52,6 +52,7 @@ import contextvars
 import functools
 import hashlib
 import html
+import inspect
 import io
 import itertools
 import json
@@ -93,6 +94,7 @@ from rugby.clubs import (
     load_team_club_map,
 )
 from rugby.distance_lookup import haversine_km
+from rugby.pyramid_ci_cache import RASTER_FULL, RASTER_PREVIEW, PyramidRasterCache, repo_dir
 from rugby.tiers import (
     LEAGUE_TITLE_SPONSOR_PHRASES,
     _strip_sponsor_prefix,
@@ -11626,8 +11628,6 @@ def rasterise_svg_to_png(
 PYRAMID_PREVIEW_MAX_WIDTH = 760
 # Wide national / football pyramids: sharper index thumbnails than the default 760px cap.
 PYRAMID_PREVIEW_MAX_WIDTH_WIDE = 1520
-# Above this estimated full-PNG pixel count, build ``*.preview.png`` from SVG (not the full PNG).
-PYRAMID_PREVIEW_FROM_SVG_PIXEL_THRESHOLD = 80_000_000
 
 _FULL_PNG_STEMS = frozenset(
     {
@@ -11754,6 +11754,35 @@ def rasterise_svg_to_preview_png(
         tmp_path.unlink(missing_ok=True)
 
 
+@functools.cache
+def _raster_code_fingerprint() -> str:
+    """Source of everything between an SVG file and its PNGs, salting raster cache keys."""
+    parts = [f"tile={PNG_TILE_HEIGHT_CSS}"]
+    for fn in (
+        _playwright_imgs_done_js,
+        _wait_for_pyramid_crest_images,
+        _stitch_png_tiles,
+        rasterise_svg_to_png,
+        _effective_preview_raster_scale,
+        _trusted_large_pyramid_image_policy,
+        write_pyramid_preview_png,
+        rasterise_svg_to_preview_png,
+    ):
+        parts.append(inspect.getsource(fn))
+    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()
+
+
+def _raster_cache(args: argparse.Namespace) -> PyramidRasterCache | None:
+    root = getattr(args, "raster_cache_dir", None)
+    if root is None:
+        return None
+    return PyramidRasterCache(
+        root,
+        salt=_raster_code_fingerprint(),
+        offline=bool(getattr(args, "raster_cache_offline", False)),
+    )
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -11805,6 +11834,46 @@ def _write_pyramid_svg_and_png(
     if mode == "none":
         return 0
     preview_path = _preview_png_path(png_path)
+    outputs: dict[str, Path] = {}
+    if mode == "full":
+        svg_w, svg_h = _parse_svg_dimensions(svg)
+        grid_raster = getattr(args, "instagram_grid", False)
+        exact_size: tuple[int, int] | None = None
+        tile_h_css = PNG_TILE_HEIGHT_CSS
+        raster_scale = args.png_scale
+        if grid_raster:
+            exact_size = instagram_grid_raster_size(svg_w, args.png_scale)
+            raster_scale = exact_size[0] / svg_w
+            tile_h_css = _exact_raster_tile_height_css(svg_h, exact_size[1])
+        outputs[RASTER_FULL] = png_path
+        thumb_max_w: int | None = None
+        if not args.no_png_preview and not grid_raster:
+            preview_max_w = _preview_png_max_width(png_path.stem, int(svg_w * args.png_scale))
+            thumb_max_w = (
+                preview_max_w
+                if args.png_preview_max_width == PYRAMID_PREVIEW_MAX_WIDTH
+                else args.png_preview_max_width
+            )
+            outputs[RASTER_PREVIEW] = preview_path
+        variant = (
+            f"full scale={raster_scale!r} tile={tile_h_css} exact={exact_size} "
+            f"preview={thumb_max_w}"
+        )
+    else:
+        outputs[RASTER_PREVIEW] = preview_path
+        variant = f"preview max={args.png_preview_max_width}"
+
+    cache = _raster_cache(args)
+    cache_key = cache.key(svg, variant) if cache is not None else ""
+    if cache is not None:
+        if cache.restore(cache_key, outputs):
+            logger.info("Restored %s raster(s) from cache (SVG unchanged)", svg_path.name)
+            return 0
+        if cache.offline:
+            cache.record_miss(svg_path)
+            logger.info("No cached raster for %s; left for the rasterising pass", svg_path.name)
+            return 0
+
     try:
         if mode == "full":
             logger.info(
@@ -11812,15 +11881,6 @@ def _write_pyramid_svg_and_png(
                 svg_path.name,
                 args.png_scale,
             )
-            grid_raster = getattr(args, "instagram_grid", False)
-            exact_size: tuple[int, int] | None = None
-            tile_h_css = PNG_TILE_HEIGHT_CSS
-            raster_scale = args.png_scale
-            if grid_raster:
-                svg_w, svg_h = _parse_svg_dimensions(svg)
-                exact_size = instagram_grid_raster_size(svg_w, args.png_scale)
-                raster_scale = exact_size[0] / svg_w
-                tile_h_css = _exact_raster_tile_height_css(svg_h, exact_size[1])
             rasterise_svg_to_png(
                 svg_path,
                 png_path,
@@ -11830,37 +11890,8 @@ def _write_pyramid_svg_and_png(
                 exact_size=exact_size,
             )
             logger.info("Wrote %s", png_path)
-            if not args.no_png_preview and not grid_raster:
-                svg_w, svg_h = _parse_svg_dimensions(svg)
-                full_est_px = int(svg_w * args.png_scale) * int(svg_h * args.png_scale)
-                preview_max_w = _preview_png_max_width(
-                    png_path.stem,
-                    int(svg_w * args.png_scale),
-                )
-                thumb_max_w = (
-                    preview_max_w
-                    if args.png_preview_max_width == PYRAMID_PREVIEW_MAX_WIDTH
-                    else args.png_preview_max_width
-                )
-                if full_est_px >= PYRAMID_PREVIEW_FROM_SVG_PIXEL_THRESHOLD:
-                    logger.info(
-                        "Rasterising %s to preview PNG (max width %d px; full export ~%d MP) …",
-                        svg_path.name,
-                        thumb_max_w,
-                        full_est_px // 1_000_000,
-                    )
-                    rasterise_svg_to_preview_png(
-                        svg_path,
-                        preview_path,
-                        max_width=thumb_max_w,
-                        image_poll_timeout_ms=args.png_image_timeout_ms,
-                    )
-                else:
-                    write_pyramid_preview_png(
-                        png_path,
-                        preview_path,
-                        max_width=thumb_max_w,
-                    )
+            if thumb_max_w is not None:
+                write_pyramid_preview_png(png_path, preview_path, max_width=thumb_max_w)
         else:
             logger.info(
                 "Rasterising %s to preview PNG only (max width %d px) …",
@@ -11876,6 +11907,8 @@ def _write_pyramid_svg_and_png(
     except RuntimeError as exc:
         logger.error("%s", exc)
         return 1
+    if cache is not None:
+        cache.store(cache_key, outputs)
     return 0
 
 
@@ -12356,6 +12389,24 @@ def main() -> int:
         ),
     )
     parser.add_argument(
+        "--raster-cache-dir",
+        type=repo_dir,
+        default=None,
+        metavar="DIR",
+        help=(
+            "With --png: reuse PNGs from DIR (inside the repo) for SVGs rasterised before, "
+            "keyed by the SVG bytes and raster settings; new rasters are added to DIR."
+        ),
+    )
+    parser.add_argument(
+        "--raster-cache-offline",
+        action="store_true",
+        help=(
+            "With --raster-cache-dir: never start Chromium. SVGs without a cached raster are "
+            "listed in DIR/misses.txt and their PNGs are left unwritten."
+        ),
+    )
+    parser.add_argument(
         "--transparent-white-crest-backgrounds",
         action="store_true",
         help=(
@@ -12497,6 +12548,10 @@ def main() -> int:
 
     if args.png_preview_max_width < 120 or args.png_preview_max_width > 4096:
         logger.error("--png-preview-max-width must be between 120 and 4096")
+        return 1
+
+    if args.raster_cache_offline and args.raster_cache_dir is None:
+        logger.error("--raster-cache-offline requires --raster-cache-dir")
         return 1
 
     if args.womens and args.merit is not None:

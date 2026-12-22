@@ -604,11 +604,10 @@ _EAST_MIDLANDS_TIERS: dict[str, dict[str, int]] = {
         "East_Midlands_2_-_Northants_A": 2,
         "East_Midlands_2_-_Northants_B": 3,
     },
-    # 2026-2027 renames the ladder to Merit A / Merit B1 / Merit B2, keeping the 2025-2026 anchor.
+    # 2026-2027 renames the ladder to Merit A / Merit B1, keeping the 2025-2026 anchor.
     "2026-2027": {
         "East_Midlands_Merit_A": 2,
         "East_Midlands_Merit_B1": 3,
-        "East_Midlands_Merit_B2": 3,
     },
 }
 

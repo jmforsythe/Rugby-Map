@@ -854,16 +854,12 @@ class TestNamedMeritLeagues:
         assert result == (2, "East Midlands 2")
 
     def test_east_midlands_merit_abc_2026_2027(self):
-        """2026-2027 renames the ladder to Merit A / B1 / B2; B1 and B2 are siblings below A."""
+        """2026-2027 renames the ladder to Merit A / B1, with B1 below A."""
         assert extract_tier("merit/East_Midlands/East_Midlands_Merit_A.json", "2026-2027") == (
             2,
             "East Midlands 2",
         )
         assert extract_tier("merit/East_Midlands/East_Midlands_Merit_B1.json", "2026-2027") == (
-            3,
-            "East Midlands 3",
-        )
-        assert extract_tier("merit/East_Midlands/East_Midlands_Merit_B2.json", "2026-2027") == (
             3,
             "East Midlands 3",
         )

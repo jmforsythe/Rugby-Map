@@ -192,6 +192,26 @@ jobs:
       - name: Extract dist/shared into workspace
         run: mkdir -p dist && tar --zstd -xf rugby-dist-shared.tar.zst -C dist
 
+      - name: Rugby — travel distances
+        env:
+          SEASON: ${{ matrix.season }}
+        run: python -m rugby.distances --season="$SEASON"
+
+      # Empty for seasons that aren't over; those skip the map page cache entirely.
+      - name: Season map page cache digest
+        id: season-maps-digest
+        env:
+          SEASON: ${{ matrix.season }}
+        run: echo "digest=$(python -m rugby.season_ci_cache digest "$SEASON")" >> "$GITHUB_OUTPUT"
+
+      - name: Restore season map page cache
+        if: steps.season-maps-digest.outputs.digest != ''
+        uses: actions/cache/restore@v4
+        id: season-maps-cache
+        with:
+          path: _season_maps_cache/${{ matrix.season }}
+          key: season-maps-${{ matrix.season }}-${{ steps.season-maps-digest.outputs.digest }}
+
       # Keyed per SVG inside the directory, so the newest entry always applies.
       - name: Restore pyramid raster cache
         uses: actions/cache/restore@v4
@@ -215,9 +235,10 @@ jobs:
           restore-keys: |
             map-og-images-${{ matrix.season }}-
 
-      - name: Rugby — distances, maps, pyramids, match_day, share images
+      - name: Rugby — maps, pyramids, match_day, share images
         env:
           SEASON: ${{ matrix.season }}
+          SEASON_MAPS_DIGEST: ${{ steps.season-maps-digest.outputs.digest }}
         run: |
           bash scripts/ci/ci_rugby_season.sh "$SEASON"
 
@@ -237,6 +258,16 @@ jobs:
         with:
           path: _pyramid_raster_cache/${{ matrix.season }}
           key: pyramid-svg-raster-${{ matrix.season }}-${{ hashFiles(format('_pyramid_raster_cache/{0}/manifest.txt', matrix.season)) }}
+
+      - name: Save season map page cache
+        if: >-
+          steps.season-maps-digest.outputs.digest != '' &&
+          steps.season-maps-cache.outputs.cache-hit != 'true' &&
+          hashFiles(format('_season_maps_cache/{0}/digest.txt', matrix.season)) != ''
+        uses: actions/cache/save@v4
+        with:
+          path: _season_maps_cache/${{ matrix.season }}
+          key: season-maps-${{ matrix.season }}-${{ steps.season-maps-digest.outputs.digest }}
 
       # Tarball layout: dist/<season>/… plus data/rugby/distance_cache/<season>.json
       # (official league travel stats for custom-map teams.js — routed km/min when

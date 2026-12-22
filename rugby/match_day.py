@@ -22,11 +22,13 @@ the deployed static site; omit for local file paths).
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import logging
 import re
 import urllib.parse
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import date, datetime
 from html import escape
 from pathlib import Path
@@ -60,6 +62,7 @@ from core.map_builder import (
     POPUP_CSS,
     LayerControlHook,
     _crest_badge_html,
+    seeded_element_ids,
 )
 from core.map_search import FIXTURE_SEARCH_HTML, FIXTURE_SEARCH_JS, SEARCH_STYLES
 from rugby import BRAND, DATA_DIR, short_season
@@ -1070,6 +1073,21 @@ def inject_subgroup_plugin_script(html_path: Path) -> bool:
     return True
 
 
+def _seeded_by_output_path(fn: Callable[..., None]) -> Callable[..., None]:
+    @functools.wraps(fn)
+    def wrapper(
+        fixtures_by_date: dict[str, list[tuple[Fixture, str, str]]],
+        team_index: dict[int, GeocodedTeam],
+        season: str,
+        output_path: Path,
+    ) -> None:
+        with seeded_element_ids(Path(output_path).as_posix()):
+            fn(fixtures_by_date, team_index, season, output_path)
+
+    return wrapper
+
+
+@_seeded_by_output_path
 def build_match_day_map(
     fixtures_by_date: dict[str, list[tuple[Fixture, str, str]]],
     team_index: dict[int, GeocodedTeam],

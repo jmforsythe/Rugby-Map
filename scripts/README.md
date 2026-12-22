@@ -16,7 +16,7 @@ Diagnostics live under `rugby/analysis/` instead.
 
 ```bash
 python scripts/fetch_vendor_assets.py          # self-host Leaflet vendor JS/CSS (CI)
-bash scripts/ci/ci_rugby_season.sh 2026-2027   # per-season rugby matrix job
+python -m rugby.distances --season 2026-2027 && bash scripts/ci/ci_rugby_season.sh 2026-2027   # per-season rugby matrix job
 bash scripts/ci/ci_football_season.sh 2025-2026
 python scripts/capture_review_screenshots.py   # or: make review-screenshots
 ```

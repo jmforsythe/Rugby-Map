@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Per-season CI: distances, then maps ∥ match_day while pyramid PNGs run one-at-a-time,
-# then per-map share images (og.jpg / og-portrait.jpg).
-# rugby.distances writes data/rugby/distance_cache/<season>.json (official league travel
-# stats: OSRM routed km/min when the committed global cache exists, else Haversine).
-# deploy.yml packs that file into the season tarball for custom_map at assemble time.
+# Per-season CI (deploy.yml runs rugby.distances first): maps ∥ match_day while pyramid
+# PNGs run one-at-a-time, then per-map share images (og.jpg / og-portrait.jpg).
+# SEASON_MAPS_DIGEST set: restore maps + match_day output from rugby.season_ci_cache.
 # Pyramid PNGs come from rugby.pyramid_ci_cache where the SVG is unchanged; Chromium is
 # installed only when a pyramid or share image actually needs rendering.
 # Parallel pyramid_image --png launches multiple Chromium instances and causes runner
@@ -17,8 +15,6 @@ set -euo pipefail
 SEASON="${1:?usage: ci_rugby_season.sh YYYY-YYYY}"
 RASTER_CACHE="_pyramid_raster_cache/${SEASON}"
 OG_CACHE="_og_image_cache"
-
-python -m rugby.distances --season="$SEASON"
 
 pids=()
 fail=0
@@ -71,10 +67,15 @@ if find "data/rugby/league_data/$SEASON/merit" -mindepth 2 -name "*.json" -print
   )
 fi
 
-run_bg python -m rugby.maps --no-debug --season="$SEASON" --production
-
-if [[ -d "data/rugby/fixture_data/$SEASON" ]]; then
-  run_bg python -m rugby.match_day --season="$SEASON" --production
+maps_restored=0
+if [[ -n "${SEASON_MAPS_DIGEST:-}" ]] \
+  && python -m rugby.season_ci_cache restore "$SEASON" --digest "$SEASON_MAPS_DIGEST"; then
+  maps_restored=1
+else
+  run_bg python -m rugby.maps --no-debug --season="$SEASON" --production
+  if [[ -d "data/rugby/fixture_data/$SEASON" ]]; then
+    run_bg python -m rugby.match_day --season="$SEASON" --production
+  fi
 fi
 
 rm -f "$RASTER_CACHE/misses.txt"
@@ -97,6 +98,11 @@ for pid in "${pids[@]}"; do
     fail=1
   fi
 done
+
+# Before og_images, which patches each map's index.html.
+if [[ "$fail" == "0" && "$maps_restored" == "0" && -n "${SEASON_MAPS_DIGEST:-}" ]]; then
+  python -m rugby.season_ci_cache save "$SEASON" --digest "$SEASON_MAPS_DIGEST"
+fi
 
 # Share images last, once no other Chromium is running. Unchanged maps reuse
 # images from _og_image_cache/<season> (restored/saved by deploy.yml).

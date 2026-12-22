@@ -33,6 +33,7 @@ jobs:
             --data-urlencode grant_type=ig_refresh_token \
             --data-urlencode "access_token=${IG_ACCESS_TOKEN}")" || {
             echo "::error::Token refresh failed: $(printf '%s' "$resp" | jq -c '.error // .' 2>/dev/null)"
+            echo "::error::If the token has expired it can't be refreshed; mint a new one locally with: python -m rugby.social.instagram_token | gh secret set IG_ACCESS_TOKEN --env social"
             exit 1
           }
           token="$(printf '%s' "$resp" | jq -r '.access_token // empty')"

@@ -510,6 +510,15 @@
     display: flex;
     align-items: center;
     gap: 0.6em;
+    min-height: 28px;
+}
+
+.team-card--static a::before {
+    content: "";
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    flex-shrink: 0;
 }
 
 .team-card__logo {

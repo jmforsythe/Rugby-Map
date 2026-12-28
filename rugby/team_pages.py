@@ -1611,7 +1611,7 @@ def generate_teams_index(all_teams: dict[str, TeamData] | None = None) -> None:
 
     # Crawlers need plain links to every team page; the script swaps these for crest cards.
     static_team_links = "\n".join(
-        f'<div class="card team-card"><a href="{escape(t["file"])}">{escape(t["name"])}</a></div>'
+        f'<div class="card team-card team-card--static"><a href="{escape(t["file"])}">{escape(t["name"])}</a></div>'
         for t in teams_list
     )
 
@@ -1686,7 +1686,7 @@ def generate_teams_index(all_teams: dict[str, TeamData] | None = None) -> None:
                     const file = escapeHtml(team.file);
                     const img = escapeHtml(team.img);
                     const name = escapeHtml(team.name);
-                    card.innerHTML = `<a href="${{file}}"><img src="${{img}}" class="team-card__logo" loading="lazy" onerror="this.onerror=null;this.src='${{fallback}}'">${{name}}</a>`;
+                    card.innerHTML = `<a href="${{file}}"><img src="${{img}}" class="team-card__logo" width="28" height="28" alt="" loading="lazy" onerror="this.onerror=null;this.src='${{fallback}}'">${{name}}</a>`;
                     teamsGrid.appendChild(card);
                 }});
             }}

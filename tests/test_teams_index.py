@@ -31,9 +31,17 @@ def test_generate_teams_index_writes_teams_json_sidecar(tmp_path: Path, monkeypa
     assert "fetch('teams.json')" in index_html
     # The catalogue is not inlined as JS data (teams.json carries it)...
     assert "const teams = [" not in index_html
-    # ...but every team gets a plain crawlable link, without crest images.
-    assert '<a href="Bath.html">Bath</a>' in index_html
-    assert '<a href="Exeter_Chiefs.html">Exeter Chiefs</a>' in index_html
+    # ...but every team gets a plain crawlable link, without crest images,
+    # with a static class so CSS reserves the 28px logo slot before JS runs.
+    assert (
+        '<div class="card team-card team-card--static"><a href="Bath.html">Bath</a></div>'
+        in index_html
+    )
+    assert (
+        '<div class="card team-card team-card--static"><a href="Exeter_Chiefs.html">Exeter Chiefs</a></div>'
+        in index_html
+    )
+    assert 'team-card__logo" width="28" height="28"' in index_html
     assert 'team-card__logo" loading' not in index_html.split("<script>")[0]
     # Data fetched from teams.json is untrusted; it must be HTML-escaped
     # client-side before being interpolated into innerHTML.

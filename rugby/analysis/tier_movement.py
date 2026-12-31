@@ -7,7 +7,6 @@ over time, and flags outliers that may indicate incorrect tier assignments.
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 from collections import defaultdict
@@ -17,6 +16,7 @@ from typing import NamedTuple, TypeVar
 from core import EARLIEST_SEASON, setup_logging
 from rugby import DATA_DIR
 from rugby.addresses import team_name_to_club_name
+from rugby.league_data import read_league
 from rugby.tiers import extract_tier, get_competition_offset
 
 logger = logging.getLogger(__name__)
@@ -94,8 +94,7 @@ def load_all_seasons() -> TeamHistory:
             if len(parts) >= 3 and parts[0] == "merit":
                 tier_num += get_competition_offset(parts[1], season)
 
-            with open(filepath, encoding="utf-8") as f:
-                data = json.load(f)
+            data = read_league(filepath)
             league_name = data.get("league_name", filepath.stem)
             for team in data.get("teams", []):
                 name = team["name"]

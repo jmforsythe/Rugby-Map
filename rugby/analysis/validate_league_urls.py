@@ -24,6 +24,7 @@ from core import League, setup_logging
 from core.config import CURRENT_SEASON
 from rugby import DATA_DIR
 from rugby.fixtures import normalize_fixtures
+from rugby.league_data import read_league
 from rugby.scrape import (
     _BANNED_DIVISION_IDS,
     _BANNED_FILENAMES,
@@ -117,8 +118,7 @@ def load_stored_leagues(season: str) -> list[StoredLeague]:
     for json_file in sorted(league_dir.rglob("*.json")):
         if json_file.name.startswith("_"):
             continue
-        with open(json_file, encoding="utf-8") as f:
-            data: League = json.load(f)
+        data: League = read_league(json_file)
         league_name = data["league_name"]
         league_url = data.get("league_url", "")
         if not league_url or not _is_rfu_url(league_url):

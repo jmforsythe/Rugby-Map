@@ -36,6 +36,7 @@ from rugby.clubs import iter_geocoded_leagues, load_team_club_map, resolve_club_
 from rugby.constituent_bodies import get_constituent_body
 from rugby.distance_lookup import DistanceLookup
 from rugby.distances import enrich_island_excl_stats
+from rugby.league_data import read_league
 from rugby.seo import BASE_URL as SITE_BASE_URL
 from rugby.seo import (
     LATEST_SEASON_ATTR,
@@ -618,8 +619,7 @@ def build_team_id_name_lookup() -> dict[int, str]:
         for league_file in season_dir.rglob("*.json"):
             if league_file.name.startswith("_"):
                 continue
-            with open(league_file, encoding="utf-8") as f:
-                league_data: League = json.load(f)
+            league_data: League = read_league(league_file)
             for team in league_data.get("teams", []):
                 tid = _parse_rfu_team_id(team.get("url"))
                 if tid is not None:

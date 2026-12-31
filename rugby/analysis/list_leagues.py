@@ -9,13 +9,13 @@ league_data records directly rather than the geocoded/address-enriched data.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import defaultdict
 from urllib.parse import parse_qs, urlparse
 
 from core import EARLIEST_SEASON, setup_logging
 from rugby import DATA_DIR
+from rugby.league_data import read_league
 from rugby.tiers import extract_tier, get_competition_offset, mens_current_tier_name
 
 logger = logging.getLogger(__name__)
@@ -116,8 +116,7 @@ def load_league_data() -> dict[str, dict[str, list[LeagueRecord]]]:
                 abs_tier = local_tier
                 comp_display = PYRAMID_KEY
 
-            with open(filepath, encoding="utf-8") as f:
-                data = json.load(f)
+            data = read_league(filepath)
             league_name = data.get("league_name", filepath.stem)
             team_count = len(data.get("teams", []))
             comp_id = _extract_competition_id(data.get("league_url", ""), league_name) or "?"

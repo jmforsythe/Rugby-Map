@@ -13,12 +13,12 @@ extra requests).
 
 import argparse
 import concurrent.futures
-import json
 from pathlib import Path
 
 from core import AntiBotDetectedError, League, print_block, setup_logging
 from core.config import CURRENT_SEASON
 from rugby import DATA_DIR, addresses
+from rugby.league_data import read_league
 
 
 def collect_club_representative_urls(
@@ -37,8 +37,7 @@ def collect_club_representative_urls(
     if league_files is None:
         league_files = sorted(f for f in league_dir.rglob("*.json") if not f.name.startswith("_"))
     for league_file in league_files:
-        with open(league_file, encoding="utf-8") as f:
-            league_data: League = json.load(f)
+        league_data: League = read_league(league_file)
 
         for team in league_data["teams"]:
             team_name = team["name"]

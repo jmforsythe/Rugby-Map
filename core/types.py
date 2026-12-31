@@ -2,7 +2,7 @@
 
 import functools
 import json
-from typing import NotRequired, TypedDict
+from typing import Any, NotRequired, TypedDict, cast
 
 # Stage 1: League scraping
 
@@ -24,7 +24,9 @@ class LeagueInfo(TypedDict):
 
 
 class League(TypedDict):
-    """Complete league data with teams (league_data/*.json)"""
+    """Expanded league data with full team objects (returned by ``rugby.league_data.read_league``;
+    also the on-disk shape for unmigrated rugby seasons, football, and scotland).
+    """
 
     league_name: str
     league_url: str
@@ -162,10 +164,10 @@ class TravelDistances(TypedDict):
 
 
 @functools.cache
-def json_load_cache(filename: str) -> dict:
+def json_load_cache(filename: str) -> dict[str, Any]:
     """Load and cache a JSON file."""
     with open(filename, encoding="utf-8") as f:
-        return json.load(f)
+        return cast(dict[str, Any], json.load(f))
 
 
 def sanitize_team_name(team_name: str) -> str:

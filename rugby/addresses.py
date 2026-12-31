@@ -30,6 +30,7 @@ from core import (
 )
 from core.config import CACHE_DIR, CURRENT_SEASON
 from rugby import DATA_DIR
+from rugby.league_data import read_league
 
 _cache_lock = threading.RLock()
 
@@ -485,8 +486,7 @@ def process_league_file(
         return
 
     # Load league data
-    with open(league_file_path, encoding="utf-8") as f:
-        league_data: League = json.load(f)
+    league_data: League = read_league(league_file_path)
 
     league_name: str = league_data["league_name"]
     teams: list[Team] = league_data["teams"]
@@ -600,8 +600,8 @@ def process_league_file(
 
     output_file.parent.mkdir(parents=True, exist_ok=True)
 
-    with open(output_file, "w", encoding="utf-8") as f:
-        json.dump(output_data, f, indent=2, ensure_ascii=False)
+    with open(output_file, "w", encoding="utf-8") as out:
+        json.dump(output_data, out, indent=2, ensure_ascii=False)
 
     success_count = len([t for t in teams_with_addresses if "error" not in t])
     print(f"[ok] Saved to: {output_file}")

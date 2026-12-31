@@ -27,6 +27,7 @@ from core.config import CACHE_DIR
 from rugby import DATA_DIR
 from rugby.addresses import team_name_to_club_name
 from rugby.distances import distance as haversine_km
+from rugby.league_data import read_league
 
 CLUB_ADDRESS_CACHE = CACHE_DIR / "club_address_cache.json"
 GEOCODE_CACHE = CACHE_DIR / "geocode_cache.json"
@@ -70,7 +71,7 @@ def discover_club_rep_team_url() -> dict[str, str]:
         if path.name.startswith("_"):
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_league(path)
         except (json.JSONDecodeError, OSError):
             continue
         for team in data.get("teams", []):

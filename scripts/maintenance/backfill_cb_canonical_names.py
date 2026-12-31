@@ -42,6 +42,7 @@ from core import EARLIEST_SEASON, AntiBotDetectedError  # noqa: E402
 from rugby import DATA_DIR  # noqa: E402
 from rugby.addresses import fetch_club_canonical_name, team_name_to_club_name  # noqa: E402
 from rugby.constituent_bodies import get_constituent_body  # noqa: E402
+from rugby.league_data import read_league  # noqa: E402
 
 CLUB_NAMES_PATH = DATA_DIR / "club_names.json"
 CLUB_ADDRESSES_PATH = DATA_DIR / "club_addresses.json"
@@ -85,7 +86,7 @@ def build_club_url_index(club_names: dict[str, str]) -> dict[str, tuple[str, str
             if league_file.name.startswith("_"):
                 continue
             try:
-                league = _load_json(league_file)
+                league = read_league(league_file)
             except (json.JSONDecodeError, OSError):
                 continue
             for team in league.get("teams", []):

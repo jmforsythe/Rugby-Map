@@ -7,7 +7,6 @@ Relationships are keyed by the actual league name (sponsor name / division name)
 not by the tier numbers assigned in tiers.py.
 """
 
-import json
 import re
 import sys
 from collections import defaultdict
@@ -16,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[2]))
 
 from core import EARLIEST_SEASON  # noqa: E402
+from rugby.league_data import read_league  # noqa: E402
 from rugby.tiers import _SPONSOR_PREFIXES  # noqa: E402, PLC2701
 
 LEAGUE_DATA_DIR = Path(__file__).parents[2] / "data" / "rugby" / "league_data"
@@ -87,7 +87,7 @@ def load_season(season: str) -> dict[str, list[tuple[str, int]]]:
     for f in sorted(em_dir.iterdir()):
         if f.suffix != ".json":
             continue
-        data = json.loads(f.read_text(encoding="utf-8"))
+        data = read_league(f)
         teams = [extract_team_rank(t["name"]) for t in data.get("teams", [])]
         leagues[f.stem] = teams
     return leagues

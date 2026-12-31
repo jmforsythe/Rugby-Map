@@ -15,13 +15,14 @@ or coordinates only ever requires a one-line edit in one file.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any, cast
 
 from core import GeocodedLeague, GeocodedTeam, GeocodeResult, League, Team, json_load_cache
 from rugby import DATA_DIR
 from rugby.addresses import team_name_to_club_name
+from rugby.league_data import read_league
 from rugby.sync_rfu_coordinates import (
     RFU_COORD_CACHE_FILE,
     apply_rfu_coords_from_cache,
@@ -78,10 +79,10 @@ def build_geocoded_team(
 
     geocode = club_geocodes.get(club)
     if geocode:
-        result.update(geocode)  # type: ignore[typeddict-item]
+        result.update(geocode)
 
     if rfu_club_coords:
-        apply_rfu_coords_from_cache(result, rfu_club_coords)
+        apply_rfu_coords_from_cache(cast(dict[str, Any], result), rfu_club_coords)
 
     return result
 
@@ -110,8 +111,7 @@ def load_geocoded_league(
     if rfu_club_coords is None:
         rfu_club_coords = load_rfu_club_coords()
 
-    with open(league_path, encoding="utf-8") as f:
-        league: League = json.load(f)
+    league: League = read_league(league_path)
 
     teams = [
         build_geocoded_team(

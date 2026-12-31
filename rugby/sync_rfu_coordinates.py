@@ -54,6 +54,7 @@ from rugby.addresses import (
     sleep_before_rfu_request,
     team_name_to_club_name,
 )
+from rugby.league_data import read_league
 
 LEAGUE_DATA_ROOT = DATA_DIR / "league_data"
 RFU_COORD_CACHE_FILE = CACHE_DIR / "rfu_club_coords_cache.json"
@@ -71,7 +72,7 @@ def clubs_touching_wikipedia_geocoded_leagues() -> set[str]:
         if path.name.startswith("_"):
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_league(path)
         except (json.JSONDecodeError, OSError):
             continue
         if not isinstance(data, dict):
@@ -351,7 +352,7 @@ def discover_clubs_and_rep_team_ids() -> tuple[dict[str, str], int]:
         if path.name.startswith("_"):
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_league(path)
         except (json.JSONDecodeError, OSError):
             skipped += 1
             continue

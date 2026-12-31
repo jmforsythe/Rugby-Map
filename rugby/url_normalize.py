@@ -22,6 +22,7 @@ import urllib.parse
 from pathlib import Path
 
 from rugby import DATA_DIR
+from rugby.league_data import write_league
 
 _SEARCH_PATH = "/fixtures-and-results/search-results"
 
@@ -46,9 +47,9 @@ def normalize_league_url(url: str) -> str:
         return url
     parsed = urllib.parse.urlparse(url)
     qs = urllib.parse.parse_qs(parsed.query)
-    competition = (qs.get("competition") or [None])[0]
-    division = (qs.get("division") or [None])[0]
-    season_q = (qs.get("season") or [None])[0]
+    competition = qs.get("competition", [""])[0]
+    division = qs.get("division", [""])[0]
+    season_q = qs.get("season", [""])[0]
     if not competition or not division or not season_q:
         return url
     query = urllib.parse.urlencode(
@@ -136,9 +137,16 @@ def process_directory(
             touched_files += 1
             total_changes += diff
             if write:
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(payload, f, indent=2, ensure_ascii=False)
-                    f.write("\n")
+                teams = payload.get("teams")
+                if isinstance(teams, list) and (
+                    (bool(teams) and isinstance(teams[0], int))
+                    or (not teams and "team_count" not in payload)
+                ):
+                    write_league(path, payload["league_name"], payload["league_url"], teams)
+                else:
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(payload, f, indent=2, ensure_ascii=False)
+                        f.write("\n")
                 print(f"  [{label}] wrote {path.relative_to(season_root)} ({diff} field(s))")
     return touched_files, total_changes
 

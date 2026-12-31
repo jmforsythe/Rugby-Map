@@ -15,6 +15,7 @@ from typing import Any
 from core.types import League
 from rugby import DATA_DIR
 from rugby.custom_map_imports import assign_all_leagues_colors, assign_league_colors
+from rugby.league_data import read_league
 from rugby.tiers import extract_tier, get_competition_offset, mens_current_tier_name
 
 logger = logging.getLogger(__name__)
@@ -70,8 +71,7 @@ def build_season_imports(season: str | None = None) -> dict[str, Any]:
             abs_tier_name = extract_tier(rel_path, resolved_season)[1]
 
         try:
-            with open(json_path, encoding="utf-8") as f:
-                league: League = json.load(f)
+            league: League = read_league(json_path)
         except (json.JSONDecodeError, OSError) as exc:
             logger.warning("Skipping %s: %s", json_path, exc)
             continue

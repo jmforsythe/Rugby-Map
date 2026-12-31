@@ -19,7 +19,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 import sys
 from collections import defaultdict, deque
@@ -27,6 +26,7 @@ from typing import NamedTuple
 
 from core import setup_logging
 from rugby import DATA_DIR
+from rugby.league_data import read_league
 from rugby.tiers import extract_tier, get_competition_offset
 
 logger = logging.getLogger(__name__)
@@ -86,8 +86,7 @@ def load_season(season: str) -> dict[str, list[LeagueInfo]]:
         if len(parts) >= 3 and parts[0] == "merit":
             tier_num += get_competition_offset(parts[1], season)
 
-        with open(filepath, encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_league(filepath)
 
         league_name = data.get("league_name", filepath.stem)
         info = LeagueInfo(league_name, tier_num, tier_name, rel)

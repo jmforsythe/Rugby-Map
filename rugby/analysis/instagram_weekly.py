@@ -49,6 +49,7 @@ from rugby.analysis.instagram_leaderboard import (
     write_leaderboard,
 )
 from rugby.display_names import short_league_name, short_team_name
+from rugby.league_data import read_league
 from rugby.seo import absolute_url
 from rugby.weekly_report import (
     WEEKLY_CATEGORIES,
@@ -163,8 +164,7 @@ def _team_lookup(saturday: date) -> dict[int, TeamInfo]:
         for league_file in sorted(season_dir.rglob("*.json")):
             if league_file.name.startswith("_"):
                 continue
-            with open(league_file, encoding="utf-8") as f:
-                league = json.load(f)
+            league = read_league(league_file)
             for team in league.get("teams", []):
                 match = _TEAM_ID_RE.search(team.get("url") or "")
                 if match:

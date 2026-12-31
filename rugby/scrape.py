@@ -5,12 +5,14 @@ import json
 import re
 import urllib.parse
 from pathlib import Path
+from typing import cast
 
 from bs4 import BeautifulSoup, Tag
 
-from core import AntiBotDetectedError, League, LeagueInfo, Team, make_request
+from core import AntiBotDetectedError, LeagueInfo, Team, make_request
 from core.config import CURRENT_SEASON
 from rugby import DATA_DIR
+from rugby.league_data import save_scraped_league
 
 _PYRAMID_COMPETITIONS = [
     1699,  # South West
@@ -192,15 +194,16 @@ def load_meta_cache(season: str) -> dict[str, list[LeagueInfo]] | None:
     if not path.exists():
         return None
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        return cast(dict[str, list[LeagueInfo]], json.load(f))
 
 
 def save_meta_cache(season: str, cache: dict[str, list[LeagueInfo]]) -> None:
     """Save meta league results to disk for a season."""
     path = _meta_cache_path(season)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(cache, f, indent=2, ensure_ascii=False)
+        f.write("\n")
     print(f"  Meta league cache saved to {path}")
 
 
@@ -280,7 +283,7 @@ def fetch_live_league_urls_by_name(season: str) -> dict[tuple[str, str], str]:
 
 
 def scrape_meta_leagues(
-    meta_urls: list[str], season: str
+    meta_urls: list[str], season: str, *, force: bool = False
 ) -> tuple[list[LeagueInfo], dict[str, list[LeagueInfo]]]:
     """Scrape leagues from meta URLs, using and updating a disk cache.
 
@@ -290,7 +293,7 @@ def scrape_meta_leagues(
     leagues: list[LeagueInfo] = []
 
     for meta_url in meta_urls:
-        if meta_url in cache:
+        if not force and meta_url in cache:
             cached = cache[meta_url]
             print(f"\n  Using cached results for {meta_url} ({len(cached)} leagues)")
             leagues.extend(cached)
@@ -334,7 +337,7 @@ def scrape_teams_from_league(
     response = make_request(league_url, referer=referer, delay_seconds=1)
     soup = BeautifulSoup(response.content, "html.parser")
 
-    teams = []
+    teams: list[Team] = []
 
     # Find all table cells with class containing "coh-style-team-name"
     team_cells = soup.find_all(
@@ -378,69 +381,6 @@ def scrape_teams_from_league(
         )
     print(f"  Found {len(teams)} teams in {league_name}")
     return teams
-
-
-_TEAM_ID_RE = re.compile(r"[?&]team=(\d+)")
-
-
-def _team_key_id(team: Team) -> str | None:
-    match = _TEAM_ID_RE.search(team.get("url") or "")
-    return match.group(1) if match else None
-
-
-def _is_alphabetical(teams: list[Team]) -> bool:
-    names = [t["name"].casefold() for t in teams]
-    return names == sorted(names)
-
-
-def _same_query(url_a: str | None, url_b: str | None) -> bool:
-    """Same RFU URL up to query-parameter order and fragment."""
-
-    def query(url: str | None) -> dict[str, list[str]]:
-        return urllib.parse.parse_qs(urllib.parse.urlparse(url or "").query)
-
-    return query(url_a) == query(url_b)
-
-
-def merge_team_order(existing: list[Team], scraped: list[Team]) -> list[Team]:
-    """Scraped teams in ``existing``'s order, so a mid-season rescrape doesn't reorder a file.
-
-    RFU tables list teams in standings order, which changes week to week, while files
-    scraped pre-season are alphabetical. Teams are matched by RFU team id, then by name
-    (the RFU sometimes re-issues a team's id). A matched team keeps its existing name —
-    a mid-season RFU rename (e.g. "Harrogate II" -> "Harrogate Georgians") can lose the
-    team its ``club_names.json`` mapping and so its map location — and only takes the
-    scraped url/crest when they really changed. Teams no longer listed are dropped; new
-    ones are appended, or slotted in alphabetically when ``existing`` was alphabetical.
-    """
-    by_id = {tid: t for t in scraped if (tid := _team_key_id(t))}
-    by_name = {t["name"].casefold(): t for t in scraped}
-    merged: list[Team] = []
-    used: set[int] = set()
-    for old in existing:
-        tid = _team_key_id(old)
-        new = by_id.get(tid) if tid else None
-        reissued_id = new is None
-        if new is None:
-            new = by_name.get(old["name"].casefold())
-        if new is None or id(new) in used:
-            continue
-        used.add(id(new))
-        if new["name"] != old["name"]:
-            print(f"  RFU now lists {old['name']!r} as {new['name']!r}; keeping the existing name")
-        kept: Team = dict(old)  # type: ignore[assignment]
-        if not _same_query(old.get("url"), new.get("url")):
-            kept["url"] = new["url"]
-        # Crests are served per team id, and a re-issued id usually has none yet (403).
-        if not reissued_id and new.get("image_url") != old.get("image_url"):
-            kept["image_url"] = new.get("image_url")
-        merged.append(kept)
-    added = [t for t in scraped if id(t) not in used]
-    if not added:
-        return merged
-    if _is_alphabetical(existing):
-        return sorted(merged + added, key=lambda t: t["name"].casefold())
-    return merged + added
 
 
 def scrape_leagues_from_page(page_url: str) -> list[LeagueInfo]:
@@ -695,6 +635,8 @@ def _saved_divisions(directory: Path) -> dict[str, Path]:
     """Map RFU division ID to the league_data file already saved for it in *directory*."""
     saved: dict[str, Path] = {}
     for path in sorted(directory.glob("*.json")):
+        if path.name.startswith("_"):
+            continue
         try:
             with open(path, encoding="utf-8") as f:
                 url = json.load(f).get("league_url")
@@ -802,10 +744,9 @@ def _scrape_league_list(
                     existing_url = json.load(f).get("league_url")
             except (json.JSONDecodeError, OSError):
                 existing_url = None
-            url_changed = existing_url is not None and rfu_league_url_key(
-                existing_url
-            ) != rfu_league_url_key(normalized_url)
-            if not url_changed:
+            if existing_url is None or rfu_league_url_key(existing_url) == rfu_league_url_key(
+                normalized_url
+            ):
                 print(f"Skipping {league_name} (already exists)")
                 continue
             old_div, new_div = (
@@ -824,24 +765,7 @@ def _scrape_league_list(
                 skipped.append(league)
                 continue
 
-            if season == CURRENT_SEASON and output_path.exists():
-                try:
-                    with open(output_path, encoding="utf-8") as f:
-                        existing_teams = json.load(f).get("teams") or []
-                except (json.JSONDecodeError, OSError):
-                    existing_teams = []
-                if existing_teams:
-                    teams = merge_team_order(existing_teams, teams)
-
-            league_data: League = {
-                "league_name": league_name,
-                "league_url": league_url,
-                "teams": teams,
-                "team_count": len(teams),
-            }
-
-            with open(output_path, "w", encoding="utf-8") as f:
-                json.dump(league_data, f, indent=2, ensure_ascii=False)
+            save_scraped_league(output_path, league_name, league_url, teams)
 
             print(f"    Saved to: {output_path}")
 
@@ -877,7 +801,9 @@ def main() -> None:
     # --- Pyramid leagues ---
     leagues = get_leagues(season)
     try:
-        meta_leagues, _ = scrape_meta_leagues(get_meta_league_urls(season), season)
+        meta_leagues, _ = scrape_meta_leagues(
+            get_meta_league_urls(season), season, force=args.force
+        )
         leagues.extend(meta_leagues)
     except AntiBotDetectedError as e:
         print(f"\n✗ Anti-bot detection triggered while scraping meta leagues: {e}")
@@ -886,7 +812,9 @@ def main() -> None:
     # --- Merit / district leagues ---
     merit_leagues: list[LeagueInfo] = []
     try:
-        merit_meta, _ = scrape_meta_leagues(get_merit_meta_league_urls(season), season)
+        merit_meta, _ = scrape_meta_leagues(
+            get_merit_meta_league_urls(season), season, force=args.force
+        )
         merit_leagues.extend(merit_meta)
     except AntiBotDetectedError as e:
         print(f"\n✗ Anti-bot detection triggered while scraping merit meta leagues: {e}")
@@ -895,7 +823,9 @@ def main() -> None:
     # --- Women's leagues ---
     womens_leagues = get_womens_leagues(season)
     try:
-        womens_meta, _ = scrape_meta_leagues(get_womens_meta_league_urls(season), season)
+        womens_meta, _ = scrape_meta_leagues(
+            get_womens_meta_league_urls(season), season, force=args.force
+        )
         womens_leagues.extend(womens_meta)
     except AntiBotDetectedError as e:
         print(f"\n✗ Anti-bot detection triggered while scraping women's meta leagues: {e}")
@@ -918,8 +848,8 @@ def main() -> None:
         return
 
     print(f'\nComplete! League data saved to "{base_dir}" directory')
-    for skipped in skipped_leagues:
-        print(f"Skipped league {skipped['name']}: {skipped['url']}")
+    for skipped_league in skipped_leagues:
+        print(f"Skipped league {skipped_league['name']}: {skipped_league['url']}")
 
     fixture_only_path = base_dir / "_fixture_only_leagues.json"
     if fixture_only_leagues:

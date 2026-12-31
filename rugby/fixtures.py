@@ -33,6 +33,7 @@ from core import (
 )
 from core.config import CURRENT_SEASON, EARLIEST_SEASON
 from rugby import DATA_DIR
+from rugby.league_data import read_league
 from rugby.scrape import (
     _competition_prefix,
     clean_filename,
@@ -390,9 +391,7 @@ def _should_preserve_existing_fixtures(existing_count: int, new_count: int, seas
     """Return whether to keep on-disk fixtures after a failed or regressive rescrape."""
     if existing_count > 0 and new_count == 0:
         return True
-    if season < _FIXTURE_SHRINK_PROTECT_BEFORE and existing_count > new_count > 0:
-        return True
-    return False
+    return season < _FIXTURE_SHRINK_PROTECT_BEFORE and existing_count > new_count > 0
 
 
 def _existing_fixture_count(output_path: Path) -> int:
@@ -432,8 +431,7 @@ def find_incomplete_fixture_leagues(season: str | None = None) -> list[Incomplet
         for json_file in sorted(league_dir.rglob("*.json")):
             if json_file.name.startswith("_"):
                 continue
-            with open(json_file, encoding="utf-8") as f:
-                data: League = json.load(f)
+            data: League = read_league(json_file)
             league_name = data["league_name"]
             if _is_junior_league(league_name):
                 continue
@@ -678,13 +676,12 @@ def _discover_leagues(season: str) -> list[tuple[str, str, Path, bool]]:
         logger.error("League data directory not found: %s", league_dir)
         return []
 
-    leagues: list[tuple[str, str, Path]] = []
+    leagues: list[tuple[str, str, Path, bool]] = []
     meta_urls = load_meta_league_urls_by_key(season)
     for json_file in sorted(league_dir.rglob("*.json")):
         if json_file.name.startswith("_"):
             continue
-        with open(json_file, encoding="utf-8") as f:
-            data: League = json.load(f)
+        data: League = read_league(json_file)
 
         league_name = data["league_name"]
         if _is_junior_league(league_name):
@@ -977,8 +974,7 @@ def main() -> None:
 
         league_data_path = DATA_DIR / "league_data" / season / relative_path
         if league_data_path.is_file():
-            with open(league_data_path, encoding="utf-8") as f:
-                league_data: League = json.load(f)
+            league_data: League = read_league(league_data_path)
             _warn_fixture_team_mismatch(
                 league_name,
                 season,

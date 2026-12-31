@@ -34,6 +34,7 @@ from pathlib import Path
 
 from core.config import DIST_DIR, REPO_ROOT, setup_logging
 from rugby import DATA_DIR
+from rugby.league_data import stored_team_ids
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,8 @@ def _season_team_page_links(season: str) -> dict[int, str]:
             raw = path.read_bytes()
             for pattern in _TEAM_ID_RES:
                 ids.update(int(m) for m in pattern.findall(raw))
+            if sub == "league_data" and not path.name.startswith("_"):
+                ids.update(stored_team_ids(json.loads(raw)))
     pages = build_team_info_page_filenames()
     return {team_id: pages[team_id] for team_id in sorted(ids) if team_id in pages}
 

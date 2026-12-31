@@ -133,7 +133,9 @@ def test_scrape_league_list_keeps_one_file_per_division(tmp_path: Path, monkeypa
     monkeypatch.setattr(
         scrape,
         "scrape_teams_from_league",
-        lambda *_a, **_k: [{"name": "Cambridge Women", "url": "", "image_url": ""}],
+        lambda *_a, **_k: [
+            {"name": "Cambridge Women", "url": "https://x/?team=1", "image_url": ""}
+        ],
     )
     url = (
         "https://www.englandrugby.com/fixtures-and-results/search-results"
@@ -143,8 +145,10 @@ def test_scrape_league_list_keeps_one_file_per_division(tmp_path: Path, monkeypa
         {"name": "Women's NC 1 Midlands (East)", "url": url, "parent_url": url},
         {"name": "Women's NC 1 Midlands 1 (East)", "url": url, "parent_url": url},
     ]
-    skipped, _ = scrape._scrape_league_list(leagues, tmp_path, "2026-2027")
-    assert [p.name for p in tmp_path.glob("*.json")] == ["Women_NC_1_Midlands_(East).json"]
+    skipped, _ = scrape._scrape_league_list(leagues, tmp_path / "2026-2027", "2026-2027")
+    assert [p.name for p in tmp_path.glob("2026-2027/[!_]*.json")] == [
+        "Women_NC_1_Midlands_(East).json"
+    ]
     assert [lg["name"] for lg in skipped] == ["Women's NC 1 Midlands 1 (East)"]
 
 

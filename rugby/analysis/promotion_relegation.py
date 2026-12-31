@@ -60,6 +60,7 @@ from bs4 import BeautifulSoup
 from core import make_request
 from core.config import CURRENT_SEASON
 from rugby import DATA_DIR
+from rugby.league_data import read_league
 from rugby.tiers import extract_tier, mens_current_tier_name
 
 LEAGUE_DATA_DIR = DATA_DIR / "league_data"
@@ -756,8 +757,7 @@ def load_team_id_lookup(season: str) -> dict[int, tuple[str, str, int]]:
     if not season_dir.is_dir():
         return out
     for path in sorted(p for p in season_dir.glob("*.json") if not p.name.startswith("_")):
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_league(path)
         tier_num, _ = extract_tier(path.name, season)
         league_name = data["league_name"]
         for team in data.get("teams", []):
@@ -952,8 +952,7 @@ def load_tier_leagues(season: str) -> list[dict]:
     season_dir = LEAGUE_DATA_DIR / season
     leagues: list[dict] = []
     for path in sorted(p for p in season_dir.glob("*.json") if not p.name.startswith("_")):
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_league(path)
         tier_num, tier_name = extract_tier(path.name, season)
         if tier_num != 8 and not (2 <= tier_num <= 7):
             continue
@@ -978,8 +977,7 @@ def load_tier_leagues(season: str) -> list[dict]:
 def load_standings_order_from_geocoded(season: str, league_filename: str) -> list[str]:
     """Return team names in table order from a league_data league JSON file."""
     path = LEAGUE_DATA_DIR / season / league_filename
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    data = read_league(path)
     teams = data.get("teams") or []
     return [str(t["name"]) for t in teams if t.get("name")]
 

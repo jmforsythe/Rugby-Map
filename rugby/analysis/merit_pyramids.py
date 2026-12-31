@@ -7,12 +7,12 @@ Scans league_data/<season>/merit/ and reports:
 """
 
 import argparse
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
 from core import EARLIEST_SEASON
 from rugby import DATA_DIR
+from rugby.league_data import read_league
 from rugby.tiers import (
     _match_named_merit_leagues,
     _strip_sponsor_prefix,
@@ -67,8 +67,7 @@ def analyse_competition(
         stripped = _strip_sponsor_prefix(filepath.name)
         filename_num = get_number_from_tier_name(stripped, "")
 
-        with open(filepath, encoding="utf-8") as f:
-            data = json.load(f)
+        data = read_league(filepath)
         team_count = len(data.get("teams", []))
         league_name = data.get("league_name", filepath.stem)
 

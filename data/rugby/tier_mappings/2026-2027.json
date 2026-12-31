@@ -133,12 +133,22 @@
       "Women's NC 1 South West (West)": "Women's Championship South West 2"
     }
   },
+  "CANDY": {
+    "1": {
+      "CANDY 1": "Counties 1 North East"
+    },
+    "2": {
+      "CANDY 2 North": "CANDY 1",
+      "CANDY 2 South": "CANDY 1"
+    }
+  },
   "East_Midlands": {
     "2": {
       "East Midlands Merit A": "Counties 2 Midlands East (South)"
     },
     "3": {
-      "East Midlands Merit B1": "East Midlands Merit A"
+      "East Midlands Merit B1": "East Midlands Merit A",
+      "East Midlands Merit B2": "East Midlands Merit A"
     }
   },
   "Eastern_Counties": {
@@ -159,6 +169,9 @@
     },
     "3": {
       "Division 3": "Division 2"
+    },
+    "4": {
+      "Flex": "Division 3"
     },
     "1": {
       "Division 1": "Counties 1 Essex"
@@ -242,6 +255,9 @@
     },
     "4": {
       "Surrey Conference League 2026-2027": "Surrey Alliance League 2026-2027"
+    },
+    "5": {
+      "Surrey Combination 1 2026-2027": "Surrey Conference League 2026-2027"
     }
   },
   "Sussex": {

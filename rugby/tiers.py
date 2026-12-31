@@ -604,10 +604,11 @@ _EAST_MIDLANDS_TIERS: dict[str, dict[str, int]] = {
         "East_Midlands_2_-_Northants_A": 2,
         "East_Midlands_2_-_Northants_B": 3,
     },
-    # 2026-2027 renames the ladder to Merit A / Merit B1, keeping the 2025-2026 anchor.
+    # 2026-2027 renames the ladder to Merit A / Merit B1 / Merit B2, keeping the 2025-2026 anchor.
     "2026-2027": {
         "East_Midlands_Merit_A": 2,
         "East_Midlands_Merit_B1": 3,
+        "East_Midlands_Merit_B2": 3,
     },
 }
 
@@ -663,6 +664,8 @@ _NAMED_MERIT_LEAGUES: dict[str, int] = {
     "merit/Leicestershire/Leicestershire_Invitation": 2,
     # GRFU District (2026-2027): Bristol 1+2 merged into one unnumbered Combination band.
     "merit/GRFU_District/Bristol_and_District_Combination": 1,
+    # Essex (2026-2027): Flex sits below Division 3 as local tier 4.
+    "merit/Essex/Flex": 4,
     # Surrey (offset 9): Premier (1) > Championship (2) > Alliance (3) >
     # Conference (4) > Combination 1 (5) > Combination 2 (6) >
     # Combination 3 / Foundation (7). 2009-2010 JONAP and 2010-2011..2012-2013 ``Surrey_*`` files

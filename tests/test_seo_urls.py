@@ -120,15 +120,15 @@ def test_resolve_not_found_redirect_local_preview() -> None:
     assert resolve_not_found_redirect("/2024-2025", is_prod=False) == "/index.html"
 
 
-def test_discover_team_rename_redirects_includes_middlesbrough_a_xv() -> None:
+def test_discover_team_rename_redirects_includes_apostrophe_rename() -> None:
     pairs = dict(discover_team_rename_redirects())
-    assert pairs["/teams/Middlesbrough_'A'_XV.html"] == "/teams/Middlesbrough_III.html"
+    assert pairs["/teams/Heathfield_and_Wald'n.html"] == "/teams/Heathfield_and_Waldron.html"
 
 
 def test_discover_team_rename_redirects_targets_directory_in_production(monkeypatch) -> None:
     monkeypatch.setattr(get_config(), "is_production", True)
     pairs = dict(discover_team_rename_redirects())
-    assert pairs["/teams/Middlesbrough_'A'_XV.html"] == "/teams/Middlesbrough_III/"
+    assert pairs["/teams/Heathfield_and_Wald'n.html"] == "/teams/Heathfield_and_Waldron/"
 
 
 def test_team_info_page_filename_uses_canonical_name() -> None:
@@ -163,19 +163,19 @@ def test_generate_legacy_redirects_writes_team_rename_stub(tmp_path: Path, monke
     dist = tmp_path / "dist"
     teams = dist / "teams"
     teams.mkdir(parents=True)
-    (teams / "Middlesbrough_III").mkdir()
-    (teams / "Middlesbrough_III" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (teams / "Heathfield_and_Waldron").mkdir()
+    (teams / "Heathfield_and_Waldron" / "index.html").write_text("<html></html>", encoding="utf-8")
 
     written = generate_legacy_redirects(dist)
     assert written >= 1
 
-    stub = dist / "teams" / "Middlesbrough_'A'_XV.html"
+    stub = dist / "teams" / "Heathfield_and_Wald'n.html"
     assert stub.is_file()
     text = stub.read_text(encoding="utf-8")
     assert 'data-rugby-redirect="1"' in text
-    assert "/teams/Middlesbrough_III/" in text
+    assert "/teams/Heathfield_and_Waldron/" in text
     assert "rugbyunionmap.uk" not in text.split("location.replace", 1)[-1]
-    assert 'rel="canonical" href="https://rugbyunionmap.uk/teams/Middlesbrough_III/"' in text
+    assert 'rel="canonical" href="https://rugbyunionmap.uk/teams/Heathfield_and_Waldron/"' in text
 
 
 def test_sitemap_omits_team_rename_redirect_stubs(tmp_path: Path) -> None:

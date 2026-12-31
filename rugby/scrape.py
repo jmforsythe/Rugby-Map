@@ -582,6 +582,11 @@ _BANNED_DIVISION_IDS = {
     28136,  # 2018-2019 Eastern Counties Women's Merit Table
     # Somerset Three South — short-lived 2003-2004 league, not a real pyramid tier
     2033,  # 2003-2004 Somerset Three South
+    # 2026-2027 duplicate / mid-season secondary challenge tables
+    81297,  # 2026-2027 CANDY Merit League (umbrella duplicate of CANDY 1 / 2 North / 2 South)
+    81827,  # 2026-2027 Surrey Rugby Merit League Challenge 3
+    81828,  # 2026-2027 Surrey Rugby Merit League Challenge 4
+    81832,  # 2026-2027 Surrey Rugby Merit League Challenge 6
 }
 
 _BANNED_FILENAMES = [
